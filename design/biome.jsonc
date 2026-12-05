@@ -1,0 +1,20 @@
+{
+  "extends": "//",
+  "overrides": [
+    {
+      // Keep the archived v1.0 files byte-for-byte identical to the release ZIP.
+      "includes": [
+        "CODEX_PROMPT.md",
+        "COMMIT_GUIDE.md",
+        "DESIGN_RULES.md",
+        "DESIGN_SYSTEM.md",
+        "NAVIGATION.md",
+        "README.md",
+        "design-tokens.json",
+        "prototype/app.js",
+        "prototype/style.css"
+      ],
+      "formatter": { "enabled": false }
+    }
+  ]
+}
