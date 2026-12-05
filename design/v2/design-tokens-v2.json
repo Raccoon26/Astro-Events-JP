@@ -1,0 +1,96 @@
+{
+  "version": "2.0.0",
+  "brand": {
+    "displayName": "星空ひろば",
+    "locale": "ja-JP",
+    "timeZone": "Asia/Tokyo"
+  },
+  "color": {
+    "dark": {
+      "background": "#0B1426",
+      "surface": "#142139",
+      "raised": "#25334D",
+      "border": "#30415E",
+      "text": "#F4F6FB",
+      "muted": "#AEBBD4",
+      "accent": "#83AFFF",
+      "primary": "#F6C65C",
+      "onPrimary": "#142139",
+      "like": "#FF7189"
+    },
+    "light": {
+      "background": "#F2F4F8",
+      "surface": "#FFFFFF",
+      "raised": "#E8EDF4",
+      "border": "#DCE2EC",
+      "text": "#172239",
+      "muted": "#5B6A83",
+      "accent": "#315CB1",
+      "primary": "#F4C354",
+      "onPrimary": "#142139",
+      "like": "#D94264"
+    }
+  },
+  "typography": {
+    "family": [
+      "Noto Sans JP",
+      "Hiragino Sans",
+      "Yu Gothic",
+      "system"
+    ],
+    "display": 28,
+    "screenTitle": 19,
+    "sectionTitle": 16,
+    "cardTitle": 14,
+    "body": 13,
+    "caption": 11,
+    "normalWeight": 400,
+    "boldWeight": 700
+  },
+  "spacing": {
+    "xs": 4,
+    "sm": 8,
+    "md": 12,
+    "gutter": 14,
+    "lg": 16,
+    "xl": 20,
+    "xxl": 24
+  },
+  "radius": {
+    "small": 8,
+    "gallery": 10,
+    "card": 14,
+    "pill": 999
+  },
+  "sizes": {
+    "referenceWidth": 390,
+    "referenceHeight": 844,
+    "bottomNav": 71,
+    "header": 52,
+    "fab": 53,
+    "minTapTarget": 48
+  },
+  "navigation": [
+    "home",
+    "events",
+    "community",
+    "search",
+    "profile"
+  ],
+  "communityTabs": [
+    "board",
+    "gallery"
+  ],
+  "extends": "../design-tokens.json",
+  "semanticStates": {
+    "warning": "#F6C65C",
+    "info": "#83AFFF",
+    "restriction": "#FF7189"
+  },
+  "components": {
+    "informationHubColumns": 3,
+    "officialPhotoGridColumns": 2,
+    "adminReferenceWidth": 1280,
+    "adminReferenceHeight": 800
+  }
+}
