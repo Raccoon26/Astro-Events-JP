@@ -1,0 +1,24 @@
+{
+  "extends": "//",
+  "overrides": [
+    {
+      // Preserve the supplied v2.0 reference files and their release checksums.
+      "includes": [
+        "ASSET_NOTICE.md",
+        "CODEX_PROMPT.md",
+        "COMMIT_GUIDE.md",
+        "DESIGN_SYSTEM_V2.md",
+        "NAVIGATION_V2.md",
+        "README.md",
+        "REQUIREMENTS.md",
+        "VALIDATION.md",
+        "design-tokens-v2.json",
+        "prototype/app.js",
+        "prototype/data.js",
+        "prototype/style.css",
+        "screen-manifest.json"
+      ],
+      "formatter": { "enabled": false }
+    }
+  ]
+}
