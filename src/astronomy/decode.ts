@@ -381,6 +381,14 @@ export type DecodeResult =
   | { ok: true; content: AstronomyContent }
   | { ok: false; reason: 'size' | 'json' | 'shape' | 'references' };
 
+/** Shared draft shape for acquisition before reference/approval review. */
+export function validAstronomyDetail(
+  kind: ContentKind,
+  input: unknown,
+): boolean {
+  return detail[kind](input);
+}
+
 /** Untrusted JSON boundary. No URL is fetched by this module. */
 export function decodeAstronomyContent(json: unknown): DecodeResult {
   if (typeof json !== 'string') return { ok: false, reason: 'shape' };

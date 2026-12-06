@@ -28,7 +28,11 @@ function field(node: Node, ...names: string[]) {
   );
 }
 // SAX parsing holds one bounded item at a time; DTDs/entities are never expanded or fetched.
-function scan(xml: string, context: ParseContext) {
+export function scanXmlEntries(
+  xml: string,
+  context: Pick<ParseContext, 'limits' | 'offset'>,
+  pagination = false,
+) {
   if (new TextEncoder().encode(xml).length > context.limits.maxBytes)
     throw new CollectionError('body-too-large');
   if (/<!\s*(?:DOCTYPE|ENTITY)/i.test(xml))
@@ -43,6 +47,9 @@ function scan(xml: string, context: ParseContext) {
   let truncated = false;
   let capture = false;
   let total = 0;
+  let next: string | null = null;
+  let openSearchField: string | null = null;
+  const openSearch: Record<string, string> = {};
   parser.on('error', () => {
     throw new CollectionError('parse-error');
   });
@@ -55,6 +62,26 @@ function scan(xml: string, context: ParseContext) {
     if (depth === 1) {
       root = tag.local;
       rootUri = tag.uri;
+    }
+    if (pagination && depth === 2 && root === 'feed' && rootUri === ATOM) {
+      const attributes = Object.values(tag.attributes);
+      if (
+        tag.local === 'link' &&
+        tag.uri === ATOM &&
+        attributes.some((a) => a.local === 'rel' && a.value === 'next')
+      ) {
+        if (next !== null) throw new CollectionError('parse-error');
+        next = attributes.find((a) => a.local === 'href')?.value ?? '';
+      }
+      if (
+        tag.uri === 'http://a9.com/-/spec/opensearch/1.1/' &&
+        ['totalResults', 'startIndex', 'itemsPerPage'].includes(tag.local)
+      ) {
+        if (Object.hasOwn(openSearch, tag.local))
+          throw new CollectionError('parse-error');
+        openSearchField = tag.local;
+        openSearch[openSearchField] = '';
+      }
     }
     if (['item', 'entry', 'url', 'sitemap'].includes(tag.local) && depth <= 3)
       capture = true;
@@ -72,11 +99,16 @@ function scan(xml: string, context: ParseContext) {
     stack.push(node);
   });
   const text = (value: string) => {
+    if (depth === 2 && openSearchField)
+      openSearch[openSearchField] = (
+        (openSearch[openSearchField] ?? '') + value
+      ).slice(0, 32);
     for (const node of stack) node.text = (node.text + value).slice(0, 4096);
   };
   parser.on('text', text);
   parser.on('cdata', text);
   parser.on('closetag', () => {
+    if (depth === 2) openSearchField = null;
     if (capture) {
       const node = stack.pop();
       if (!stack.length) {
@@ -100,7 +132,7 @@ function scan(xml: string, context: ParseContext) {
     if (error instanceof CollectionError) throw error;
     throw new CollectionError('parse-error');
   }
-  return { root, rootUri, entries, truncated, total };
+  return { root, rootUri, entries, truncated, total, next, openSearch };
 }
 function plainDescription(html: string) {
   return displayText(
@@ -114,7 +146,7 @@ export async function parseXml(
   xml: string,
   context: ParseContext,
 ): Promise<ParsedDocument> {
-  const data = scan(xml, context);
+  const data = scanXmlEntries(xml, context);
   const output: ParsedDocument = {
     candidates: [],
     discoveries: [],

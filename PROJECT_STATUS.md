@@ -1,3 +1,9 @@
+# DEV-R03 천문정보 합성 인수 및 격리
+
+12개 분야의 DEV-R01 DTO와 15개 비활성 출처 후보를 DEV-R02 서명 인수에 연결했다. 합성 문서만 처리하며 JSON·RSS/Atom·HTML 정규화, 현재 승인·독립 예산·재개, 중복·변경·정정, 사진 권리 힌트를 격리 D1에서 검증한다. 기존 47현·VTuber 행사 수집기와 운영 경계를 보존한다. [구현·감사](docs/dev-r03/completion.md) · [캡처 및 인수](docs/dev-r03/ingestion.md) · [후보 출처](docs/dev-r03/sources.md)
+
+DEV-R02의 READY_FOR_CONTROLLED_TEST를 유지한다. 실수집, 관리형 수행, 원격 CPU 및 과학 검증·최종 저장·공개는 별도 게이트에 남긴다. DEV-R04는 별도 승인으로 시작한다.
+
 # DEV-10 통합과 릴리스 판정
 
 기존 진단 Worker 옆에 기본 OFF 비공개 Worker 진입점을 준비했다. 격리 D1 `0012` 표식과 예산 증거를 요구하며 합성 독립 호출로 Registry에서 검증·게시 확인·복구까지 연결한다. 신규 연결은 기존 배포 구성에 들어 있지 않다. [코드 및 범위](DEV10_COMPLETION.md) · [시험](DEV10_TEST_REPORT.md) · [릴리스 게이트](DEV10_RELEASE_READINESS.md)
