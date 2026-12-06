@@ -1,0 +1,30 @@
+{
+  "version": 1,
+  "channel": "app-inbox",
+  "timeZone": "Asia/Tokyo",
+  "enabled": true,
+  "revision": 3,
+  "categories": {
+    "news": "immediate",
+    "research": "weekly",
+    "official-photo": "off",
+    "celestial-object": "daily",
+    "fact": "daily",
+    "history": "off",
+    "mission": "daily",
+    "phenomenon": "immediate",
+    "space-weather": "immediate",
+    "observing-guide": "weekly",
+    "seasonal-target": "weekly",
+    "equipment": "off"
+  },
+  "quietHours": {
+    "startLocal": "22:30",
+    "endLocal": "07:00"
+  },
+  "dailyAt": "08:15",
+  "weeklyAt": "09:00",
+  "weeklyDay": 7,
+  "minimumImportance": 25,
+  "correctionNotices": true
+}

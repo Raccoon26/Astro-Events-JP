@@ -999,8 +999,8 @@ export class AstronomyCatalog {
     });
   }
 
-  /** Draft/review intent only. The current revision and channel authorization gate every lookup. */
-  async delivery(id: string, channel: Extract<Channel, 'x' | 'telegram'>) {
+  /** Internal fixture projection for the editorial workbench. Never return it from a member API. */
+  async editorial(id: string, channel: Extract<Channel, 'x' | 'telegram'>) {
     const at = this.clock(),
       now = new Date(at).toISOString();
     if (
@@ -1008,7 +1008,7 @@ export class AstronomyCatalog {
       !['x', 'telegram'].includes(channel) ||
       !(await this.reserve('reads', at))
     )
-      return null;
+      return { state: 'unavailable' as const };
     const row = await this.sql(
       select + ' WHERE h.id=? AND ' + visible,
       id,
@@ -1020,18 +1020,67 @@ export class AstronomyCatalog {
     const g = row && this.verifiedRow(row);
     if (!g?.verified) {
       const tombstone = await this.sql(
-        `SELECT id,revision FROM r04_head h WHERE h.id=? AND state='withdrawn'
+        `SELECT id,revision,epoch FROM r04_head h WHERE h.id=? AND state='withdrawn'
         AND EXISTS(SELECT 1 FROM r04_action a WHERE a.id=h.id AND a.action='editorial')`,
         id,
-      ).first<{ id: string; revision: number }>();
+      ).first<{ id: string; revision: number; epoch: number }>();
       return tombstone
-        ? { fixture: true, ...tombstone, channel, purpose: 'review-withdrawal' }
-        : null;
+        ? { state: 'withdrawn' as const, ...tombstone }
+        : { state: 'review' as const };
     }
     const v = g.verified,
       policy = this.policy(v, new Date(this.clock()).toISOString()),
       decision = publicationDecision(v, channel, policy);
-    if (decision.state !== 'ready') return null;
+    if (decision.state !== 'ready') return { state: decision.state };
+    const thumbnails = {
+      ...v,
+      media: v.media.map((m) => forThumbnail(m, g.extra)),
+    };
+    return {
+      state: 'ready' as const,
+      revisionHash: g.row.hash,
+      epoch: g.row.epoch,
+      content: v,
+      extra: g.extra,
+      sourceUrl: decision.sourceUrl,
+      credits: decision.credits,
+      media: v.media.map((m) => ({
+        id: m.id,
+        original: mediaDisclosure(v, m.id, channel, policy, 'original'),
+        thumbnail: mediaDisclosure(
+          thumbnails,
+          m.id,
+          channel,
+          policy,
+          'thumbnail',
+        ),
+      })),
+    };
+  }
+
+  /** A copyable receipt still needs to match the current D1 head and source fence at commit. */
+  editorialFence(id: string, revision: number, epoch: number, at: number) {
+    const now = new Date(at).toISOString();
+    return {
+      sql: `EXISTS(SELECT 1 FROM r04_head h JOIN r04_revision r ON r.id=h.id AND r.revision=h.revision
+        WHERE h.id=? AND h.revision=? AND h.epoch=? AND ${visible})`,
+      args: [id, revision, epoch, now, now, now, at],
+    };
+  }
+
+  /** Draft/review intent only. The current revision and channel authorization gate every lookup. */
+  async delivery(id: string, channel: Extract<Channel, 'x' | 'telegram'>) {
+    const current = await this.editorial(id, channel);
+    if (current.state === 'withdrawn' && 'id' in current)
+      return {
+        fixture: true,
+        id: current.id,
+        revision: current.revision,
+        channel,
+        purpose: 'review-withdrawal',
+      };
+    if (current.state !== 'ready') return null;
+    const v = current.content;
     return {
       fixture: true,
       id,
@@ -1043,13 +1092,11 @@ export class AstronomyCatalog {
           : 'review-draft',
       titleJa: v.titleJa,
       summaryJa: v.summaryJa,
-      explanationJa: g.extra.explanationJa,
+      explanationJa: current.extra.explanationJa,
       claims: v.claims,
-      media: v.media.map((m) =>
-        mediaDisclosure(v, m.id, channel, policy, 'original'),
-      ),
-      credits: decision.credits,
-      sourceUrl: decision.sourceUrl,
+      media: current.media.map((m) => m.original),
+      credits: current.credits,
+      sourceUrl: current.sourceUrl,
     };
   }
 }

@@ -1,3 +1,9 @@
+# DEV-R07 일본어 편집·Telegram·X 작업실
+
+R04의 현재 검증, 출처 및 채널별 권리로 12개 분야의 일본어 초안을 만들고, 격리 D1에서 X 가중자·수동 게시 기록과 Telegram 선택·JST 요약·A/B의 복구를 검증한다. [구현 및 운영 경계](docs/dev-r07/completion.md) · [12종 합성 초안](docs/dev-r07/samples.md) · [요구사항 대조](docs/dev-r07/audit.md) · [공유 예산 모델](docs/dev-r07/budget.md)
+
+R02 READY_FOR_CONTROLLED_TEST를 유지한다. 실제 수집·발송·사진 전송·계정 연결·운영 DB·원격 CPU와 신규 기능의 실제 사용은 별도 검증과 승인이 필요하다. DEV-R08은 별도 승인으로 시작한다.
+
 # DEV-R06 회원·커뮤니티·포토갤러리
 
 별도 디버그 앱과 격리 workerd에서 회원 인증, 게시판, 포토갤러리, 알림함과 신고를 검증한다. [구현](docs/dev-r06/completion.md) · [요구사항 대조](docs/dev-r06/audit.md) · [비용](docs/dev-r06/budget.md). 기존 Worker와 운영 스키마를 보존하며 가입·업로드·푸시의 실운영은 별도 승인이다. DEV-R02는 READY_FOR_CONTROLLED_TEST로 유지한다.

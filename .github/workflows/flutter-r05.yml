@@ -7,6 +7,7 @@ on:
       - "app/**"
       - "src/astronomy/**"
       - "src/membership/**"
+      - "src/editorial/**"
       - ".github/workflows/flutter-r05.yml"
   push:
     branches: [main]
@@ -14,6 +15,7 @@ on:
       - "app/**"
       - "src/astronomy/**"
       - "src/membership/**"
+      - "src/editorial/**"
       - ".github/workflows/flutter-r05.yml"
 
 permissions:
@@ -49,6 +51,8 @@ jobs:
         run: node scripts/install-ci.mjs
       - name: Regenerate and compare the isolated R04 response contract
         run: node app/r05-fixtures/generate.mjs --check
+      - name: Exercise the isolated R07 digest and receipt path
+        run: node app/r07-local/workbench.mjs demo
 
   r06-auth:
     name: Isolated R06 Auth Emulator
