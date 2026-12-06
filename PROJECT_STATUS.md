@@ -1,3 +1,9 @@
+# DEV-R05 星空ひろば 공개 정보 열람 앱
+
+독립 Flutter 모듈에서 다섯 하단 탭, 12개 천문 분야, 이벤트·천체 검색, 판본과 권리 표시, 게스트 화면, 격리 오프라인 요약을 제공한다. 실제 Worker 공개 경로 없이 R04 합성 응답과 연동한다. [구현 및 검증](docs/dev-r05/completion.md) · [Foundation 재사용](docs/dev-r05/foundation.md) · [읽기 계약과 운영비](docs/dev-r05/reading-and-cost.md)
+
+실제 수집·발송·production·원격 마이그레이션 및 스토어 출시는 별도 승인을 요구한다. DEV-R02는 READY_FOR_CONTROLLED_TEST를 유지하고 DEV-R06은 별도 승인으로 시작한다.
+
 # DEV-R04 과학적 검증과 격리 천문 데이터베이스
 
 12개 천문 분야의 R01 DTO를 R03 서명 인수와 연결했다. 자동 규칙 검사, 문서·주장 근거 대조, 독립 편집 승인, 판본·권리·철회 및 현재성 확인을 격리 D1에서 검증한다. 천체 색인과 관련 사진·연구 조회, 앱용 읽기 계약을 제공한다. [합성 완료 증거](docs/dev-r04/completion.md) · [스키마·이력](docs/dev-r04/database.md) · [과학·권리·읽기](docs/dev-r04/quality-and-api.md)

@@ -1,0 +1,118 @@
+name: 星空ひろば app checks
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "app/**"
+      - "src/astronomy/**"
+      - ".github/workflows/flutter-r05.yml"
+  push:
+    branches: [main, "dev/dev-r05"]
+    paths:
+      - "app/**"
+      - "src/astronomy/**"
+      - ".github/workflows/flutter-r05.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: app-checks-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  FLUTTER_VERSION: 3.50.1
+  FLUTTER_COMMIT: ae9b586f34a8443573f82ef57c3bf914a908cbf7
+  FLUTTER_SUPPRESS_ANALYTICS: "true"
+  DART_SUPPRESS_ANALYTICS: "true"
+
+jobs:
+  r04-contract:
+    name: R04 fixture contract
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: "22"
+      - name: Install locked tooling in the isolated runner
+        env:
+          npm_config_cache: "${{ runner.temp }}/r05-npm"
+        run: node scripts/install-ci.mjs
+      - name: Regenerate and compare the isolated R04 response contract
+        run: node app/r05-fixtures/generate.mjs --check
+
+  flutter-android:
+    name: Flutter and Android (Windows)
+    runs-on: windows-2025
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Install pinned Flutter
+        shell: pwsh
+        run: |
+          $sdk = Join-Path $env:RUNNER_TEMP 'r05-flutter'
+          git clone --depth 1 --branch $env:FLUTTER_VERSION https://github.com/flutter/flutter.git $sdk
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ((git -C $sdk rev-parse HEAD) -ne $env:FLUTTER_COMMIT) { throw 'Flutter revision mismatch' }
+          (Join-Path $sdk 'bin') | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          if (!(Test-Path -LiteralPath $env:JAVA_HOME_21_X64)) { throw 'JDK 21 unavailable' }
+          @(
+            "JAVA_HOME=$env:JAVA_HOME_21_X64",
+            "PUB_CACHE=$env:RUNNER_TEMP/r05-pub",
+            "GRADLE_USER_HOME=$env:RUNNER_TEMP/r05-gradle",
+            "ANDROID_USER_HOME=$env:RUNNER_TEMP/r05-android"
+          ) | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+      - name: Resolve locked packages and check Flutter
+        working-directory: app/hoshizora_hiroba
+        shell: pwsh
+        run: |
+          flutter --suppress-analytics pub get --enforce-lockfile
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          dart format --output=none --set-exit-if-changed lib test
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          flutter --suppress-analytics analyze --no-pub
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          flutter --suppress-analytics test --no-pub
+          exit $LASTEXITCODE
+      - name: Build the Android debug APK
+        working-directory: app/hoshizora_hiroba
+        shell: pwsh
+        run: |
+          flutter --suppress-analytics build apk --debug --no-pub --target-platform android-arm64
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Get-Item -LiteralPath build/app/outputs/flutter-apk/app-debug.apk | Select-Object Name,Length
+
+  ios-unsigned:
+    name: iOS unsigned
+    runs-on: macos-26
+    timeout-minutes: 35
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Select pinned Flutter and Xcode
+        run: |
+          sdk="$RUNNER_TEMP/r05-flutter"
+          git clone --depth 1 --branch "$FLUTTER_VERSION" https://github.com/flutter/flutter.git "$sdk"
+          test "$(git -C "$sdk" rev-parse HEAD)" = "$FLUTTER_COMMIT"
+          test "$(uname -m)" = arm64
+          xcodebuild -version
+          echo "$sdk/bin" >> "$GITHUB_PATH"
+          echo "PUB_CACHE=$RUNNER_TEMP/r05-pub" >> "$GITHUB_ENV"
+      - name: Build without signing
+        working-directory: app/hoshizora_hiroba
+        run: |
+          flutter --suppress-analytics pub get --enforce-lockfile
+          flutter --suppress-analytics build ios --release --no-codesign --no-pub
+          plutil -lint build/ios/iphoneos/Runner.app/PrivacyInfo.xcprivacy
+          plutil -extract CFBundleIdentifier raw build/ios/iphoneos/Runner.app/Info.plist
+          du -sh build/ios/iphoneos/Runner.app
