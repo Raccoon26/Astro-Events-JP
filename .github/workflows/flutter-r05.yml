@@ -8,7 +8,7 @@ on:
       - "src/astronomy/**"
       - ".github/workflows/flutter-r05.yml"
   push:
-    branches: [main, "dev/dev-r05"]
+    branches: [main]
     paths:
       - "app/**"
       - "src/astronomy/**"
@@ -41,7 +41,9 @@ jobs:
           node-version: "22"
       - name: Install locked tooling in the isolated runner
         env:
-          npm_config_cache: "${{ runner.temp }}/r05-npm"
+          npm_config_cache: "${{ runner.temp }}/astro-events-jp/npm"
+          XDG_CONFIG_HOME: "${{ runner.temp }}/astro-events-jp/config"
+          XDG_CACHE_HOME: "${{ runner.temp }}/astro-events-jp/cache"
         run: node scripts/install-ci.mjs
       - name: Regenerate and compare the isolated R04 response contract
         run: node app/r05-fixtures/generate.mjs --check
