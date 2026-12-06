@@ -27,6 +27,7 @@ class ApiFailure implements Exception {
     this.marker,
     this.markerItem,
     this.markerRevision,
+    this.reason,
   });
   final ApiIssue issue;
   final Duration? retryAfter;
@@ -34,6 +35,7 @@ class ApiFailure implements Exception {
   final String? marker;
   final String? markerItem;
   final int? markerRevision;
+  final String? reason;
 }
 
 typedef TokenSource = Future<String?> Function();
@@ -519,7 +521,14 @@ class ApiClient {
       (410, _) => ApiIssue.gone,
       (429, _) => ApiIssue.rateLimited,
       (503, 'maintenance') => ApiIssue.maintenance,
-      (503, 'cost_limited') => ApiIssue.budget,
+      (
+        503,
+        'cost_limited' ||
+            'budget_unknown' ||
+            'budget_exhausted' ||
+            'storage_limited',
+      ) =>
+        ApiIssue.budget,
       (502 || 503 || 504, _) => ApiIssue.unavailable,
       _ => ApiIssue.invalidResponse,
     };
@@ -537,6 +546,9 @@ class ApiClient {
         revision <= 1000000;
     throw ApiFailure(
       issue,
+      reason: code is String && RegExp(r'^[a-z_]{1,48}$').hasMatch(code)
+          ? code
+          : null,
       marker: markerValid ? json!['state'] as String : null,
       markerItem: markerValid ? markerId : null,
       markerRevision: markerValid ? revision : null,

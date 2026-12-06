@@ -5,6 +5,10 @@ import 'package:go_router/go_router.dart';
 import 'components.dart';
 import 'data.dart';
 import 'info_pages.dart';
+import 'membership/board.dart';
+import 'membership/client.dart';
+import 'membership/profile.dart';
+import 'membership/widgets.dart';
 import 'models.dart';
 import 'visuals.dart';
 
@@ -391,6 +395,11 @@ class EventDetailPage extends ConsumerWidget {
                     EntryLine('確認期限', jst(item.until)),
                     if (item.source != null) CopyLink(item.source!),
                   ]),
+                  ReadingSave(
+                    'event',
+                    item.key,
+                    attendance: item.status == 'scheduled',
+                  ),
                 ],
               ),
             ),
@@ -399,13 +408,13 @@ class EventDetailPage extends ConsumerWidget {
   );
 }
 
-class SearchPage extends StatefulWidget {
+class SearchPage extends ConsumerStatefulWidget {
   const SearchPage({super.key});
   @override
-  State<SearchPage> createState() => _SearchPageState();
+  ConsumerState<SearchPage> createState() => _SearchPageState();
 }
 
-class _SearchPageState extends State<SearchPage> with RestorationMixin {
+class _SearchPageState extends ConsumerState<SearchPage> with RestorationMixin {
   final _query = RestorableTextEditingController();
   @override
   String get restorationId => 'r05-search';
@@ -453,6 +462,17 @@ class _SearchPageState extends State<SearchPage> with RestorationMixin {
         ),
       ),
       const SizedBox(height: 9),
+      if (ref.watch(communityProvider) != null)
+        OutlinedButton.icon(
+          onPressed: () => context.push(
+            Uri(
+              path: '/search/community',
+              queryParameters: {'q': _query.value.text.trim()},
+            ).toString(),
+          ),
+          icon: const Icon(Icons.forum_outlined),
+          label: const Text('コミュニティ・ユーザー写真を検索'),
+        ),
       const SectionTitle('よく使う検索'),
       const SizedBox(height: 6),
       Wrap(
@@ -569,13 +589,14 @@ class _SearchResultsState extends ConsumerState<SearchResultsPage>
   }
 }
 
-class CommunityPage extends StatefulWidget {
+class CommunityPage extends ConsumerStatefulWidget {
   const CommunityPage({super.key});
   @override
-  State<CommunityPage> createState() => _CommunityState();
+  ConsumerState<CommunityPage> createState() => _CommunityState();
 }
 
-class _CommunityState extends State<CommunityPage> with RestorationMixin {
+class _CommunityState extends ConsumerState<CommunityPage>
+    with RestorationMixin {
   final _selected = RestorableInt(0);
   @override
   String get restorationId => 'r05-community';
@@ -589,28 +610,60 @@ class _CommunityState extends State<CommunityPage> with RestorationMixin {
   }
 
   @override
-  Widget build(BuildContext context) => ListView(
-    padding: const EdgeInsets.all(14),
-    children: [
-      SegmentedButton<int>(
-        showSelectedIcon: false,
-        segments: const [
-          ButtonSegment(value: 0, label: Text('交流掲示板')),
-          ButtonSegment(value: 1, label: Text('フォトギャラリー')),
+  Widget build(BuildContext context) {
+    final chooser = SegmentedButton<int>(
+      showSelectedIcon: false,
+      segments: const [
+        ButtonSegment(value: 0, label: Text('交流掲示板')),
+        ButtonSegment(value: 1, label: Text('フォトギャラリー')),
+      ],
+      selected: {_selected.value},
+      onSelectionChanged: (v) => setState(() => _selected.value = v.single),
+    );
+    if (ref.watch(communityProvider) != null) {
+      return Column(
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(14, 10, 14, 0),
+            child: chooser,
+          ),
+          Expanded(
+            child: MembershipGate(
+              builder: (client) => IndexedStack(
+                index: _selected.value,
+                children: [
+                  CommunityBoard(
+                    client,
+                    gallery: false,
+                    key: const ValueKey('board'),
+                  ),
+                  CommunityBoard(
+                    client,
+                    gallery: true,
+                    key: const ValueKey('gallery'),
+                  ),
+                ],
+              ),
+            ),
+          ),
         ],
-        selected: {_selected.value},
-        onSelectionChanged: (v) => setState(() => _selected.value = v.single),
-      ),
-      ReaderPanel(_selected.value == 0 ? '星空の話題を共有' : '観察した空を共有', [
-        const Text('会員登録・投稿・コメントはまだ利用できません。天文情報とイベントはゲストで閲覧できます。'),
-        TextButton.icon(
-          onPressed: () => context.go('/home'),
-          icon: const Icon(Icons.home_outlined),
-          label: const Text('ホームへ'),
-        ),
-      ]),
-    ],
-  );
+      );
+    }
+    return ListView(
+      padding: const EdgeInsets.all(14),
+      children: [
+        chooser,
+        ReaderPanel(_selected.value == 0 ? '星空の話題を共有' : '観察した空を共有', [
+          const Text('会員登録・投稿・コメントはまだ利用できません。天文情報とイベントはゲストで閲覧できます。'),
+          TextButton.icon(
+            onPressed: () => context.go('/home'),
+            icon: const Icon(Icons.home_outlined),
+            label: const Text('ホームへ'),
+          ),
+        ]),
+      ],
+    );
+  }
 }
 
 class ProfilePage extends StatelessWidget {

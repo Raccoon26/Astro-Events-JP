@@ -6,12 +6,14 @@ on:
     paths:
       - "app/**"
       - "src/astronomy/**"
+      - "src/membership/**"
       - ".github/workflows/flutter-r05.yml"
   push:
     branches: [main]
     paths:
       - "app/**"
       - "src/astronomy/**"
+      - "src/membership/**"
       - ".github/workflows/flutter-r05.yml"
 
 permissions:
@@ -47,6 +49,35 @@ jobs:
         run: node scripts/install-ci.mjs
       - name: Regenerate and compare the isolated R04 response contract
         run: node app/r05-fixtures/generate.mjs --check
+
+  r06-auth:
+    name: Isolated R06 Auth Emulator
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: "24"
+      - name: Configure isolated R06 paths
+        run: |
+          cat >> "$GITHUB_ENV" <<EOF
+          npm_config_cache=$RUNNER_TEMP/astro-events-jp/npm
+          XDG_CONFIG_HOME=$RUNNER_TEMP/astro-events-jp/config
+          XDG_CACHE_HOME=$RUNNER_TEMP/astro-events-jp/cache
+          FIREBASE_EMULATORS_PATH=$RUNNER_TEMP/astro-events-jp/emulators
+          EOF
+      - name: Install locked tooling in the isolated runner
+        run: node scripts/install-ci.mjs
+      - name: Exercise email verification and password reset on loopback
+        run: |
+          tool_dir="$RUNNER_TEMP/r06-firebase"
+          npm install --prefix "$tool_dir" --no-save --ignore-scripts firebase-tools@15.38.1
+          "$tool_dir/node_modules/.bin/firebase" emulators:exec --only auth \
+            --project demo-hoshizora-r06 --config app/r06-local/firebase.json \
+            'node app/r06-local/emulator-smoke.mjs'
 
   flutter-android:
     name: Flutter and Android (Windows)
@@ -114,7 +145,11 @@ jobs:
         working-directory: app/hoshizora_hiroba
         run: |
           flutter --suppress-analytics pub get --enforce-lockfile
-          flutter --suppress-analytics build ios --release --no-codesign --no-pub
+          flutter --suppress-analytics build ios --release --no-codesign --no-pub --dart-define=HIROBA_LOCAL_COMMUNITY=127.0.0.1
           plutil -lint build/ios/iphoneos/Runner.app/PrivacyInfo.xcprivacy
           plutil -extract CFBundleIdentifier raw build/ios/iphoneos/Runner.app/Info.plist
+          if strings build/ios/iphoneos/Runner.app/Frameworks/App.framework/App | grep -F 'The Auth emulator requires a debug loopback origin'; then
+            echo 'Isolated credential marker present in the release binary' >&2
+            exit 1
+          fi
           du -sh build/ios/iphoneos/Runner.app
