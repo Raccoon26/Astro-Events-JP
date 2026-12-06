@@ -1,0 +1,12 @@
+{
+  "name": "hoshizora_hiroba",
+  "id": "dev.raccoon26.hoshizorahiroba",
+  "preset": "offline",
+  "features": ["network"],
+  "effectiveFeatures": ["network"],
+  "platforms": ["ios", "android"],
+  "bundleId": "dev.raccoon26.hoshizorahiroba",
+  "applicationId": "dev.raccoon26.hoshizorahiroba",
+  "storageNamespace": "dev.raccoon26.hoshizorahiroba",
+  "design": "demo"
+}

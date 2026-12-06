@@ -1,0 +1,991 @@
+{
+  "clock": "2026-12-06T12:00:00.000Z",
+  "fixture": true,
+  "content": [
+    {
+      "id": "sample-news",
+      "kind": "news",
+      "revision": 2,
+      "titleJa": "星空をもっと知るための新しい資料",
+      "summaryJa": "観測の結果と解釈を見分けるための天文ニュースです。",
+      "publishedAt": "2026-12-06T02:00:00.000Z",
+      "validUntil": "2026-12-20T00:00:00.000Z",
+      "verified": true,
+      "aliases": [],
+      "identifiers": [],
+      "credits": ["星空ひろば 合成試料"]
+    },
+    {
+      "id": "sample-paper",
+      "kind": "research",
+      "revision": 1,
+      "titleJa": "銀河の構造を読み解く",
+      "summaryJa": "研究の出典、版、査読状況の確認方法を紹介します。",
+      "publishedAt": "2026-12-06T01:00:00.000Z",
+      "validUntil": "2026-12-20T00:00:00.000Z",
+      "verified": true,
+      "aliases": [],
+      "identifiers": [],
+      "credits": ["星空ひろば 合成試料"]
+    },
+    {
+      "id": "sample-nebula",
+      "kind": "official-photo",
+      "revision": 1,
+      "titleJa": "星が生まれる雲のかたち",
+      "summaryJa": "天体観測とクレジットを確認する合成画像の見本です。",
+      "publishedAt": "2026-12-06T00:00:00.000Z",
+      "validUntil": "2026-12-20T00:00:00.000Z",
+      "verified": true,
+      "aliases": [],
+      "identifiers": [],
+      "credits": ["星空ひろば 合成試料"]
+    },
+    {
+      "id": "sample-andromeda-region",
+      "kind": "celestial-object",
+      "revision": 1,
+      "titleJa": "アンドロメダ座の合成天体",
+      "summaryJa": "同じ別名に複数の候補がある場合の閲覧例です。",
+      "publishedAt": "2026-12-02T01:00:00.000Z",
+      "validUntil": "2026-12-20T00:00:00.000Z",
+      "verified": true,
+      "aliases": ["アンドロメダ", "合成天体"],
+      "identifiers": [
+        {
+          "catalog": "IC",
+          "designation": "100"
+        }
+      ],
+      "credits": ["星空ひろば 合成試料"]
+    },
+    {
+      "id": "sample-andromeda",
+      "kind": "celestial-object",
+      "revision": 1,
+      "titleJa": "アンドロメダ銀河",
+      "summaryJa": "名称とカタログ番号で探せる天体図鑑の表示例です。",
+      "publishedAt": "2026-12-02T00:00:00.000Z",
+      "validUntil": "2026-12-20T00:00:00.000Z",
+      "verified": true,
+      "aliases": ["アンドロメダ", "アンドロメダ銀河"],
+      "identifiers": [
+        {
+          "catalog": "M",
+          "designation": "31"
+        },
+        {
+          "catalog": "NGC",
+          "designation": "224"
+        }
+      ],
+      "credits": ["星空ひろば 合成試料"]
+    },
+    {
+      "id": "sample-fact",
+      "kind": "fact",
+      "revision": 1,
+      "titleJa": "星の明るさをどう比べる？",
+      "summaryJa": "天文学の用語や観測の基礎に触れる読み物です。",
+      "publishedAt": "2026-12-03T00:00:00.000Z",
+      "validUntil": "2026-12-20T00:00:00.000Z",
+      "verified": true,
+      "aliases": [],
+      "identifiers": [],
+      "credits": ["星空ひろば 合成試料"]
+    },
+    {
+      "id": "sample-history",
+      "kind": "history",
+      "revision": 1,
+      "titleJa": "観測記録と資料の読み方",
+      "summaryJa": "公開日と記録された年月を区別する例です。",
+      "publishedAt": "2026-12-02T02:00:00.000Z",
+      "validUntil": "2026-12-20T00:00:00.000Z",
+      "verified": true,
+      "aliases": [],
+      "identifiers": [],
+      "credits": ["星空ひろば 合成試料"]
+    },
+    {
+      "id": "sample-mission",
+      "kind": "mission",
+      "revision": 1,
+      "titleJa": "探査ミッションの計画を読む",
+      "summaryJa": "打ち上げの予定と実績を分けて見るための表示例です。",
+      "publishedAt": "2026-12-03T01:00:00.000Z",
+      "validUntil": "2026-12-20T00:00:00.000Z",
+      "verified": true,
+      "aliases": [],
+      "identifiers": [],
+      "credits": ["星空ひろば 合成試料"]
+    },
+    {
+      "id": "sample-phenomenon",
+      "kind": "phenomenon",
+      "revision": 1,
+      "titleJa": "空の現象を観察する",
+      "summaryJa": "地域、見え方、観察できる期間を確認できます。",
+      "publishedAt": "2026-12-05T02:00:00.000Z",
+      "validUntil": "2026-12-20T00:00:00.000Z",
+      "verified": true,
+      "aliases": [],
+      "identifiers": [],
+      "credits": ["星空ひろば 合成試料"]
+    },
+    {
+      "id": "sample-weather",
+      "kind": "space-weather",
+      "revision": 1,
+      "titleJa": "宇宙天気と地磁気の予報",
+      "summaryJa": "Kp 指数の予報と有効期間の見方を確認します。",
+      "publishedAt": "2026-12-05T00:00:00.000Z",
+      "validUntil": "2026-12-20T00:00:00.000Z",
+      "verified": true,
+      "aliases": [],
+      "identifiers": [],
+      "credits": ["星空ひろば 合成試料"]
+    },
+    {
+      "id": "sample-guide",
+      "kind": "observing-guide",
+      "revision": 1,
+      "titleJa": "はじめての星空観察",
+      "summaryJa": "場所と時間、目を暗さに慣らす方法を確認します。",
+      "publishedAt": "2026-12-03T02:00:00.000Z",
+      "validUntil": "2026-12-20T00:00:00.000Z",
+      "verified": true,
+      "aliases": [],
+      "identifiers": [],
+      "credits": ["星空ひろば 合成試料"]
+    },
+    {
+      "id": "sample-seasonal",
+      "kind": "seasonal-target",
+      "revision": 1,
+      "titleJa": "冬の星空を見上げよう",
+      "summaryJa": "季節ごとの星や見つけ方をたどる表示例です。",
+      "publishedAt": "2026-12-04T00:00:00.000Z",
+      "validUntil": "2026-12-20T00:00:00.000Z",
+      "verified": true,
+      "aliases": [],
+      "identifiers": [],
+      "credits": ["星空ひろば 合成試料"]
+    },
+    {
+      "id": "sample-equipment",
+      "kind": "equipment",
+      "revision": 1,
+      "titleJa": "口径と倍率の基礎",
+      "summaryJa": "望遠鏡を選ぶときの用語や仕様の読み方を紹介します。",
+      "publishedAt": "2026-12-04T01:00:00.000Z",
+      "validUntil": "2026-12-20T00:00:00.000Z",
+      "verified": true,
+      "aliases": [],
+      "identifiers": [],
+      "credits": ["星空ひろば 合成試料"]
+    }
+  ],
+  "details": {
+    "sample-andromeda": {
+      "version": 1,
+      "kind": "celestial-object",
+      "id": "sample-andromeda",
+      "locale": "ja-JP",
+      "titleJa": "アンドロメダ銀河",
+      "summaryJa": "名称とカタログ番号で探せる天体図鑑の表示例です。",
+      "publishedAt": "2026-12-02T00:00:00.000Z",
+      "verifiedAt": "2026-12-02T00:00:00.000Z",
+      "validUntil": "2026-12-20T00:00:00.000Z",
+      "revision": 1,
+      "corrected": false,
+      "primarySourceUrl": "https://fixture.example.org/astro/sample-andromeda",
+      "credits": ["星空ひろば 合成試料"],
+      "citations": [
+        {
+          "id": "r05-sample",
+          "publisher": "星空ひろば 合成観測室",
+          "sourceClass": "observatory-data",
+          "documentVersion": "sample-1"
+        }
+      ],
+      "claims": [],
+      "media": [],
+      "tags": ["celestial-object", "天文"],
+      "detail": {
+        "identifiers": [
+          {
+            "catalog": "M",
+            "designation": "31"
+          },
+          {
+            "catalog": "NGC",
+            "designation": "224"
+          }
+        ],
+        "aliases": ["アンドロメダ", "アンドロメダ銀河"],
+        "classification": "galaxy",
+        "constellation": "アンドロメダ座",
+        "distanceClaimId": null,
+        "sizeClaimId": null
+      },
+      "fixture": true,
+      "explanationJa": "名称とカタログ番号で探せる天体図鑑の表示例です。 この資料は画面確認用の合成例です。",
+      "limitationsJa": null,
+      "terminology": []
+    },
+    "sample-andromeda-region": {
+      "version": 1,
+      "kind": "celestial-object",
+      "id": "sample-andromeda-region",
+      "locale": "ja-JP",
+      "titleJa": "アンドロメダ座の合成天体",
+      "summaryJa": "同じ別名に複数の候補がある場合の閲覧例です。",
+      "publishedAt": "2026-12-02T01:00:00.000Z",
+      "verifiedAt": "2026-12-02T01:00:00.000Z",
+      "validUntil": "2026-12-20T00:00:00.000Z",
+      "revision": 1,
+      "corrected": false,
+      "primarySourceUrl": "https://fixture.example.org/astro/sample-andromeda-region",
+      "credits": ["星空ひろば 合成試料"],
+      "citations": [
+        {
+          "id": "r05-sample",
+          "publisher": "星空ひろば 合成観測室",
+          "sourceClass": "observatory-data",
+          "documentVersion": "sample-1"
+        }
+      ],
+      "claims": [],
+      "media": [],
+      "tags": ["celestial-object", "天文"],
+      "detail": {
+        "identifiers": [
+          {
+            "catalog": "IC",
+            "designation": "100"
+          }
+        ],
+        "aliases": ["アンドロメダ", "合成天体"],
+        "classification": "galaxy",
+        "constellation": "アンドロメダ座",
+        "distanceClaimId": null,
+        "sizeClaimId": null
+      },
+      "fixture": true,
+      "explanationJa": "同じ別名に複数の候補がある場合の閲覧例です。 この資料は画面確認用の合成例です。",
+      "limitationsJa": null,
+      "terminology": []
+    },
+    "sample-history": {
+      "version": 1,
+      "kind": "history",
+      "id": "sample-history",
+      "locale": "ja-JP",
+      "titleJa": "観測記録と資料の読み方",
+      "summaryJa": "公開日と記録された年月を区別する例です。",
+      "publishedAt": "2026-12-02T02:00:00.000Z",
+      "verifiedAt": "2026-12-02T02:00:00.000Z",
+      "validUntil": "2026-12-20T00:00:00.000Z",
+      "revision": 1,
+      "corrected": false,
+      "primarySourceUrl": "https://fixture.example.org/astro/sample-history",
+      "credits": ["星空ひろば 合成試料"],
+      "citations": [
+        {
+          "id": "r05-sample",
+          "publisher": "星空ひろば 合成観測室",
+          "sourceClass": "observatory-data",
+          "documentVersion": "sample-1"
+        }
+      ],
+      "claims": [],
+      "media": [],
+      "tags": ["history", "天文"],
+      "detail": {
+        "date": {
+          "precision": "month",
+          "value": "1900-01"
+        },
+        "calendar": "gregorian",
+        "historicalLabelJa": "試料の記録月"
+      },
+      "fixture": true,
+      "explanationJa": "公開日と記録された年月を区別する例です。 この資料は画面確認用の合成例です。",
+      "limitationsJa": null,
+      "terminology": []
+    },
+    "sample-fact": {
+      "version": 1,
+      "kind": "fact",
+      "id": "sample-fact",
+      "locale": "ja-JP",
+      "titleJa": "星の明るさをどう比べる？",
+      "summaryJa": "天文学の用語や観測の基礎に触れる読み物です。",
+      "publishedAt": "2026-12-03T00:00:00.000Z",
+      "verifiedAt": "2026-12-03T00:00:00.000Z",
+      "validUntil": "2026-12-20T00:00:00.000Z",
+      "revision": 1,
+      "corrected": false,
+      "primarySourceUrl": "https://fixture.example.org/astro/sample-fact",
+      "credits": ["星空ひろば 合成試料"],
+      "citations": [
+        {
+          "id": "r05-sample",
+          "publisher": "星空ひろば 合成観測室",
+          "sourceClass": "observatory-data",
+          "documentVersion": "sample-1"
+        }
+      ],
+      "claims": [],
+      "media": [],
+      "tags": ["fact", "天文"],
+      "detail": {
+        "topic": "天体の見かけの明るさ",
+        "limitationsJa": "単位と尺度を区別するための例です。"
+      },
+      "fixture": true,
+      "explanationJa": "天文学の用語や観測の基礎に触れる読み物です。 この資料は画面確認用の合成例です。",
+      "limitationsJa": null,
+      "terminology": []
+    },
+    "sample-mission": {
+      "version": 1,
+      "kind": "mission",
+      "id": "sample-mission",
+      "locale": "ja-JP",
+      "titleJa": "探査ミッションの計画を読む",
+      "summaryJa": "打ち上げの予定と実績を分けて見るための表示例です。",
+      "publishedAt": "2026-12-03T01:00:00.000Z",
+      "verifiedAt": "2026-12-03T01:00:00.000Z",
+      "validUntil": "2026-12-20T00:00:00.000Z",
+      "revision": 1,
+      "corrected": false,
+      "primarySourceUrl": "https://fixture.example.org/astro/sample-mission",
+      "credits": ["星空ひろば 合成試料"],
+      "citations": [
+        {
+          "id": "r05-sample",
+          "publisher": "星空ひろば 合成観測室",
+          "sourceClass": "observatory-data",
+          "documentVersion": "sample-1"
+        }
+      ],
+      "claims": [],
+      "media": [],
+      "tags": ["mission", "天文"],
+      "detail": {
+        "missionId": "sample-mission",
+        "milestone": "planned",
+        "launchWindow": {
+          "start": "2026-12-06T12:00:00.000Z",
+          "end": "2026-12-07T00:00:00.000Z"
+        }
+      },
+      "fixture": true,
+      "explanationJa": "打ち上げの予定と実績を分けて見るための表示例です。 この資料は画面確認用の合成例です。",
+      "limitationsJa": null,
+      "terminology": []
+    },
+    "sample-guide": {
+      "version": 1,
+      "kind": "observing-guide",
+      "id": "sample-guide",
+      "locale": "ja-JP",
+      "titleJa": "はじめての星空観察",
+      "summaryJa": "場所と時間、目を暗さに慣らす方法を確認します。",
+      "publishedAt": "2026-12-03T02:00:00.000Z",
+      "verifiedAt": "2026-12-03T02:00:00.000Z",
+      "validUntil": "2026-12-20T00:00:00.000Z",
+      "revision": 1,
+      "corrected": false,
+      "primarySourceUrl": "https://fixture.example.org/astro/sample-guide",
+      "credits": ["星空ひろば 合成試料"],
+      "citations": [
+        {
+          "id": "r05-sample",
+          "publisher": "星空ひろば 合成観測室",
+          "sourceClass": "observatory-data",
+          "documentVersion": "sample-1"
+        }
+      ],
+      "claims": [],
+      "media": [],
+      "tags": ["observing-guide", "天文"],
+      "detail": {
+        "topic": "初めての星空観察",
+        "level": "beginner",
+        "conditionsJa": "周囲の安全と観察場所の規則をご確認ください。"
+      },
+      "fixture": true,
+      "explanationJa": "場所と時間、目を暗さに慣らす方法を確認します。 この資料は画面確認用の合成例です。",
+      "limitationsJa": null,
+      "terminology": []
+    },
+    "sample-seasonal": {
+      "version": 1,
+      "kind": "seasonal-target",
+      "id": "sample-seasonal",
+      "locale": "ja-JP",
+      "titleJa": "冬の星空を見上げよう",
+      "summaryJa": "季節ごとの星や見つけ方をたどる表示例です。",
+      "publishedAt": "2026-12-04T00:00:00.000Z",
+      "verifiedAt": "2026-12-04T00:00:00.000Z",
+      "validUntil": "2026-12-20T00:00:00.000Z",
+      "revision": 1,
+      "corrected": false,
+      "primarySourceUrl": "https://fixture.example.org/astro/sample-seasonal",
+      "credits": ["星空ひろば 合成試料"],
+      "citations": [
+        {
+          "id": "r05-sample",
+          "publisher": "星空ひろば 合成観測室",
+          "sourceClass": "observatory-data",
+          "documentVersion": "sample-1"
+        }
+      ],
+      "claims": [],
+      "media": [],
+      "tags": ["seasonal-target", "天文"],
+      "detail": {
+        "objectIds": ["sample-andromeda"],
+        "months": [11, 12],
+        "region": "日本",
+        "conditionsJa": null
+      },
+      "fixture": true,
+      "explanationJa": "季節ごとの星や見つけ方をたどる表示例です。 この資料は画面確認用の合成例です。",
+      "limitationsJa": null,
+      "terminology": []
+    },
+    "sample-equipment": {
+      "version": 1,
+      "kind": "equipment",
+      "id": "sample-equipment",
+      "locale": "ja-JP",
+      "titleJa": "口径と倍率の基礎",
+      "summaryJa": "望遠鏡を選ぶときの用語や仕様の読み方を紹介します。",
+      "publishedAt": "2026-12-04T01:00:00.000Z",
+      "verifiedAt": "2026-12-04T01:00:00.000Z",
+      "validUntil": "2026-12-20T00:00:00.000Z",
+      "revision": 1,
+      "corrected": false,
+      "primarySourceUrl": "https://fixture.example.org/astro/sample-equipment",
+      "credits": ["星空ひろば 合成試料"],
+      "citations": [
+        {
+          "id": "r05-sample",
+          "publisher": "星空ひろば 合成観測室",
+          "sourceClass": "observatory-data",
+          "documentVersion": "sample-1"
+        }
+      ],
+      "claims": [
+        {
+          "id": "sample-value",
+          "statementJa": "単位と不確かさの表示を確かめる合成値です。",
+          "nature": "observation",
+          "verification": "confirmed",
+          "evidenceIds": ["r05-sample"],
+          "measurements": [
+            {
+              "evidenceId": "r05-sample",
+              "quantity": {
+                "unit": "m",
+                "value": 0.08,
+                "uncertainty": null,
+                "method": "合成試料",
+                "referenceFrame": null
+              }
+            }
+          ]
+        }
+      ],
+      "media": [],
+      "tags": ["equipment", "天文"],
+      "detail": {
+        "manufacturer": "合成機材テスト",
+        "model": "Sample 80",
+        "specificationClaimIds": ["sample-value"]
+      },
+      "fixture": true,
+      "explanationJa": "望遠鏡を選ぶときの用語や仕様の読み方を紹介します。 この資料は画面確認用の合成例です。",
+      "limitationsJa": null,
+      "terminology": []
+    },
+    "sample-stale": {
+      "fixture": true,
+      "id": "sample-stale",
+      "revision": 1,
+      "state": "stale"
+    },
+    "sample-weather": {
+      "version": 1,
+      "kind": "space-weather",
+      "id": "sample-weather",
+      "locale": "ja-JP",
+      "titleJa": "宇宙天気と地磁気の予報",
+      "summaryJa": "Kp 指数の予報と有効期間の見方を確認します。",
+      "publishedAt": "2026-12-05T00:00:00.000Z",
+      "verifiedAt": "2026-12-05T00:00:00.000Z",
+      "validUntil": "2026-12-20T00:00:00.000Z",
+      "revision": 1,
+      "corrected": false,
+      "primarySourceUrl": "https://fixture.example.org/astro/sample-weather",
+      "credits": ["星空ひろば 合成試料"],
+      "citations": [
+        {
+          "id": "r05-sample",
+          "publisher": "星空ひろば 合成観測室",
+          "sourceClass": "observatory-data",
+          "documentVersion": "sample-1"
+        }
+      ],
+      "claims": [
+        {
+          "id": "sample-value",
+          "statementJa": "単位と不確かさの表示を確かめる合成値です。",
+          "nature": "observation",
+          "verification": "confirmed",
+          "evidenceIds": ["r05-sample"],
+          "measurements": [
+            {
+              "evidenceId": "r05-sample",
+              "quantity": {
+                "unit": "Kp",
+                "value": 2,
+                "uncertainty": null,
+                "method": "合成試料",
+                "referenceFrame": null
+              }
+            }
+          ]
+        }
+      ],
+      "media": [],
+      "tags": ["space-weather", "天文"],
+      "detail": {
+        "productId": "sample-kp",
+        "mode": "forecast",
+        "issuedAt": "2026-12-02T00:00:00.000Z",
+        "window": {
+          "start": "2026-12-06T12:00:00.000Z",
+          "end": "2026-12-07T00:00:00.000Z"
+        },
+        "metricClaimIds": ["sample-value"]
+      },
+      "fixture": true,
+      "explanationJa": "Kp 指数の予報と有効期間の見方を確認します。 この資料は画面確認用の合成例です。",
+      "limitationsJa": null,
+      "terminology": []
+    },
+    "sample-withdrawn": {
+      "fixture": true,
+      "id": "sample-withdrawn",
+      "revision": 1,
+      "state": "withdrawn"
+    },
+    "sample-phenomenon": {
+      "version": 1,
+      "kind": "phenomenon",
+      "id": "sample-phenomenon",
+      "locale": "ja-JP",
+      "titleJa": "空の現象を観察する",
+      "summaryJa": "地域、見え方、観察できる期間を確認できます。",
+      "publishedAt": "2026-12-05T02:00:00.000Z",
+      "verifiedAt": "2026-12-05T02:00:00.000Z",
+      "validUntil": "2026-12-20T00:00:00.000Z",
+      "revision": 1,
+      "corrected": false,
+      "primarySourceUrl": "https://fixture.example.org/astro/sample-phenomenon",
+      "credits": ["星空ひろば 合成試料"],
+      "citations": [
+        {
+          "id": "r05-sample",
+          "publisher": "星空ひろば 合成観測室",
+          "sourceClass": "observatory-data",
+          "documentVersion": "sample-1"
+        }
+      ],
+      "claims": [],
+      "media": [],
+      "tags": ["phenomenon", "天文"],
+      "detail": {
+        "window": {
+          "start": "2026-12-06T12:00:00.000Z",
+          "end": "2026-12-07T00:00:00.000Z"
+        },
+        "visibilityJa": "時間帯は表示例です。実際の観測には使用できません。",
+        "region": "日本"
+      },
+      "fixture": true,
+      "explanationJa": "地域、見え方、観察できる期間を確認できます。 この資料は画面確認用の合成例です。",
+      "limitationsJa": null,
+      "terminology": []
+    },
+    "sample-nebula": {
+      "version": 1,
+      "kind": "official-photo",
+      "id": "sample-nebula",
+      "locale": "ja-JP",
+      "titleJa": "星が生まれる雲のかたち",
+      "summaryJa": "天体観測とクレジットを確認する合成画像の見本です。",
+      "publishedAt": "2026-12-06T00:00:00.000Z",
+      "verifiedAt": "2026-12-06T00:00:00.000Z",
+      "validUntil": "2026-12-20T00:00:00.000Z",
+      "revision": 1,
+      "corrected": false,
+      "primarySourceUrl": "https://fixture.example.org/astro/sample-nebula",
+      "credits": ["星空ひろば 合成試料"],
+      "citations": [
+        {
+          "id": "r05-sample",
+          "publisher": "星空ひろば 合成観測室",
+          "sourceClass": "observatory-data",
+          "documentVersion": "sample-1"
+        }
+      ],
+      "claims": [],
+      "media": [
+        {
+          "id": "sample-photo",
+          "presentation": {
+            "type": "link",
+            "url": "https://fixture.example.org/astro/nebula",
+            "credits": ["星空ひろば 合成試料"]
+          },
+          "original": {
+            "type": "link",
+            "url": "https://fixture.example.org/astro/nebula",
+            "credits": ["星空ひろば 合成試料"]
+          },
+          "metadata": {
+            "capturedOn": null,
+            "instrument": null,
+            "owner": "星空ひろば 合成観測室",
+            "observatory": null
+          }
+        }
+      ],
+      "tags": ["official-photo", "天文"],
+      "detail": {
+        "featuredMediaId": "sample-photo",
+        "captionJa": "架空の星雲を使った画像権利の確認例です。",
+        "objectIds": ["sample-andromeda"]
+      },
+      "fixture": true,
+      "explanationJa": "天体観測とクレジットを確認する合成画像の見本です。 この資料は画面確認用の合成例です。",
+      "limitationsJa": null,
+      "terminology": []
+    },
+    "sample-paper": {
+      "version": 1,
+      "kind": "research",
+      "id": "sample-paper",
+      "locale": "ja-JP",
+      "titleJa": "銀河の構造を読み解く",
+      "summaryJa": "研究の出典、版、査読状況の確認方法を紹介します。",
+      "publishedAt": "2026-12-06T01:00:00.000Z",
+      "verifiedAt": "2026-12-06T01:00:00.000Z",
+      "validUntil": "2026-12-20T00:00:00.000Z",
+      "revision": 1,
+      "corrected": false,
+      "primarySourceUrl": "https://fixture.example.org/astro/sample-paper",
+      "credits": ["星空ひろば 合成試料"],
+      "citations": [
+        {
+          "id": "r05-sample",
+          "publisher": "星空ひろば 合成観測室",
+          "sourceClass": "preprint",
+          "documentVersion": "sample-1"
+        }
+      ],
+      "claims": [],
+      "media": [],
+      "tags": ["research", "天文"],
+      "detail": {
+        "identifiers": {
+          "doi": null,
+          "arxiv": "2612.00001v2"
+        },
+        "publishedVersion": "v2",
+        "review": "preprint"
+      },
+      "fixture": true,
+      "explanationJa": "研究の出典、版、査読状況の確認方法を紹介します。 この資料は画面確認用の合成例です。",
+      "limitationsJa": null,
+      "terminology": []
+    },
+    "sample-news": {
+      "version": 1,
+      "kind": "news",
+      "id": "sample-news",
+      "locale": "ja-JP",
+      "titleJa": "星空をもっと知るための新しい資料",
+      "summaryJa": "観測の結果と解釈を見分けるための天文ニュースです。",
+      "publishedAt": "2026-12-06T02:00:00.000Z",
+      "verifiedAt": "2026-12-06T02:00:00.000Z",
+      "validUntil": "2026-12-20T00:00:00.000Z",
+      "revision": 2,
+      "corrected": true,
+      "primarySourceUrl": "https://fixture.example.org/astro/sample-news",
+      "credits": ["星空ひろば 合成試料"],
+      "citations": [
+        {
+          "id": "r05-sample",
+          "publisher": "星空ひろば 合成観測室",
+          "sourceClass": "observatory-data",
+          "documentVersion": "sample-1"
+        }
+      ],
+      "claims": [],
+      "media": [],
+      "tags": ["news", "天文"],
+      "detail": {
+        "occurredOn": "2026-12-01"
+      },
+      "fixture": true,
+      "explanationJa": "観測の結果と解釈を見分けるための天文ニュースです。 この資料は画面確認用の合成例です。",
+      "limitationsJa": null,
+      "terminology": []
+    }
+  },
+  "related": {
+    "fixture": true,
+    "items": [
+      {
+        "id": "sample-news",
+        "kind": "news",
+        "revision": 2,
+        "titleJa": "星空をもっと知るための新しい資料",
+        "summaryJa": "観測の結果と解釈を見分けるための天文ニュースです。",
+        "publishedAt": "2026-12-06T02:00:00.000Z",
+        "validUntil": "2026-12-20T00:00:00.000Z",
+        "verified": true,
+        "aliases": [],
+        "identifiers": [],
+        "credits": ["星空ひろば 合成試料"]
+      },
+      {
+        "id": "sample-paper",
+        "kind": "research",
+        "revision": 1,
+        "titleJa": "銀河の構造を読み解く",
+        "summaryJa": "研究の出典、版、査読状況の確認方法を紹介します。",
+        "publishedAt": "2026-12-06T01:00:00.000Z",
+        "validUntil": "2026-12-20T00:00:00.000Z",
+        "verified": true,
+        "aliases": [],
+        "identifiers": [],
+        "credits": ["星空ひろば 合成試料"]
+      },
+      {
+        "id": "sample-nebula",
+        "kind": "official-photo",
+        "revision": 1,
+        "titleJa": "星が生まれる雲のかたち",
+        "summaryJa": "天体観測とクレジットを確認する合成画像の見本です。",
+        "publishedAt": "2026-12-06T00:00:00.000Z",
+        "validUntil": "2026-12-20T00:00:00.000Z",
+        "verified": true,
+        "aliases": [],
+        "identifiers": [],
+        "credits": ["星空ひろば 合成試料"]
+      },
+      {
+        "id": "sample-seasonal",
+        "kind": "seasonal-target",
+        "revision": 1,
+        "titleJa": "冬の星空を見上げよう",
+        "summaryJa": "季節ごとの星や見つけ方をたどる表示例です。",
+        "publishedAt": "2026-12-04T00:00:00.000Z",
+        "validUntil": "2026-12-20T00:00:00.000Z",
+        "verified": true,
+        "aliases": [],
+        "identifiers": [],
+        "credits": ["星空ひろば 合成試料"]
+      }
+    ],
+    "next": null
+  },
+  "search": {
+    "fixture": true,
+    "items": [
+      {
+        "id": "sample-andromeda-region",
+        "kind": "celestial-object",
+        "revision": 1,
+        "titleJa": "アンドロメダ座の合成天体",
+        "summaryJa": "同じ別名に複数の候補がある場合の閲覧例です。",
+        "publishedAt": "2026-12-02T01:00:00.000Z",
+        "validUntil": "2026-12-20T00:00:00.000Z",
+        "verified": true,
+        "aliases": ["アンドロメダ", "合成天体"],
+        "identifiers": [
+          {
+            "catalog": "IC",
+            "designation": "100"
+          }
+        ],
+        "credits": ["星空ひろば 合成試料"]
+      },
+      {
+        "id": "sample-andromeda",
+        "kind": "celestial-object",
+        "revision": 1,
+        "titleJa": "アンドロメダ銀河",
+        "summaryJa": "名称とカタログ番号で探せる天体図鑑の表示例です。",
+        "publishedAt": "2026-12-02T00:00:00.000Z",
+        "validUntil": "2026-12-20T00:00:00.000Z",
+        "verified": true,
+        "aliases": ["アンドロメダ", "アンドロメダ銀河"],
+        "identifiers": [
+          {
+            "catalog": "M",
+            "designation": "31"
+          },
+          {
+            "catalog": "NGC",
+            "designation": "224"
+          }
+        ],
+        "credits": ["星空ひろば 合成試料"]
+      }
+    ],
+    "next": null
+  },
+  "events": [
+    {
+      "stableEventId": "demo-stars",
+      "title": "星空観望会",
+      "category": "astronomy",
+      "prefecture": 13,
+      "municipality": "三鷹市",
+      "venue": "みたか天文台（サンプル）",
+      "facilityType": "observatory",
+      "officialUrl": "https://fixture.example.org/astro/event/demo-stars",
+      "datePrecision": "datetime",
+      "startDatetime": "2026-12-12T09:00:00.000Z",
+      "endDatetime": "2026-12-12T10:30:00.000Z",
+      "startDate": null,
+      "timezone": "Asia/Tokyo",
+      "status": "scheduled",
+      "verificationStatus": "Verified",
+      "lastVerifiedAt": "2026-12-06T12:00:00.000Z",
+      "validUntil": "2026-12-20T00:00:00.000Z",
+      "reservationRequired": true,
+      "participationFee": "無料",
+      "applicationDeadline": null
+    },
+    {
+      "stableEventId": "demo-dome",
+      "title": "プラネタリウム特別上映",
+      "category": "astronomy",
+      "prefecture": 28,
+      "municipality": "明石市",
+      "venue": "プラネタリウム（サンプル）",
+      "facilityType": "planetarium",
+      "officialUrl": "https://fixture.example.org/astro/event/demo-dome",
+      "datePrecision": "datetime",
+      "startDatetime": "2026-12-13T05:00:00.000Z",
+      "endDatetime": "2026-12-13T06:30:00.000Z",
+      "startDate": null,
+      "timezone": "Asia/Tokyo",
+      "status": "scheduled",
+      "verificationStatus": "Verified",
+      "lastVerifiedAt": "2026-12-06T12:00:00.000Z",
+      "validUntil": "2026-12-20T00:00:00.000Z",
+      "reservationRequired": false,
+      "participationFee": null,
+      "applicationDeadline": null
+    },
+    {
+      "stableEventId": "demo-science",
+      "title": "宇宙科学の公開講座",
+      "category": "research",
+      "prefecture": 14,
+      "municipality": "相模原市",
+      "venue": "科学館（サンプル）",
+      "facilityType": "science-museum",
+      "officialUrl": "https://fixture.example.org/astro/event/demo-science",
+      "datePrecision": "datetime",
+      "startDatetime": "2026-12-16T10:00:00.000Z",
+      "endDatetime": "2026-12-16T11:30:00.000Z",
+      "startDate": null,
+      "timezone": "Asia/Tokyo",
+      "status": "scheduled",
+      "verificationStatus": "Verified",
+      "lastVerifiedAt": "2026-12-06T12:00:00.000Z",
+      "validUntil": "2026-12-20T00:00:00.000Z",
+      "reservationRequired": null,
+      "participationFee": null,
+      "applicationDeadline": null
+    },
+    {
+      "stableEventId": "demo-vtuber",
+      "title": "VTuber と学ぶ冬の星",
+      "category": "vtuber",
+      "prefecture": null,
+      "municipality": null,
+      "venue": "オンライン",
+      "facilityType": "online",
+      "officialUrl": "https://fixture.example.org/astro/event/demo-vtuber",
+      "datePrecision": "datetime",
+      "startDatetime": "2026-12-19T11:00:00.000Z",
+      "endDatetime": "2026-12-19T12:30:00.000Z",
+      "startDate": null,
+      "timezone": "Asia/Tokyo",
+      "status": "scheduled",
+      "verificationStatus": "Verified",
+      "lastVerifiedAt": "2026-12-06T12:00:00.000Z",
+      "validUntil": "2026-12-20T00:00:00.000Z",
+      "reservationRequired": true,
+      "participationFee": null,
+      "applicationDeadline": null
+    },
+    {
+      "stableEventId": "demo-museum",
+      "title": "宇宙の歩みをたどる企画展",
+      "category": "facility",
+      "prefecture": 1,
+      "municipality": "札幌市",
+      "venue": "博物館（サンプル）",
+      "facilityType": "museum",
+      "officialUrl": "https://fixture.example.org/astro/event/demo-museum",
+      "datePrecision": "date",
+      "startDatetime": null,
+      "endDatetime": null,
+      "startDate": "2026-12-20",
+      "timezone": "Asia/Tokyo",
+      "status": "scheduled",
+      "verificationStatus": "Verified",
+      "lastVerifiedAt": "2026-12-06T12:00:00.000Z",
+      "validUntil": "2026-12-20T00:00:00.000Z",
+      "reservationRequired": false,
+      "participationFee": null,
+      "applicationDeadline": null
+    },
+    {
+      "stableEventId": "demo-outreach",
+      "title": "星空を探す市民観測会",
+      "category": "local",
+      "prefecture": 47,
+      "municipality": "石垣市",
+      "venue": "市民観察会（サンプル）",
+      "facilityType": "observatory",
+      "officialUrl": "https://fixture.example.org/astro/event/demo-outreach",
+      "datePrecision": "datetime",
+      "startDatetime": "2026-12-20T10:00:00.000Z",
+      "endDatetime": "2026-12-20T11:30:00.000Z",
+      "startDate": null,
+      "timezone": "Asia/Tokyo",
+      "status": "scheduled",
+      "verificationStatus": "Verified",
+      "lastVerifiedAt": "2026-12-06T12:00:00.000Z",
+      "validUntil": "2026-12-20T00:00:00.000Z",
+      "reservationRequired": null,
+      "participationFee": null,
+      "applicationDeadline": null
+    }
+  ]
+}

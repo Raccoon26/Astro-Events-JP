@@ -7,7 +7,11 @@
       "!!**/dist",
       "!!package-lock.json",
       "!!src/worker-bindings.d.ts",
-      "!!tests/fixtures/twitter-text"
+      "!!tests/fixtures/twitter-text",
+      "!!app/hoshizora_hiroba/.dart_tool",
+      "!!app/hoshizora_hiroba/build",
+      "!!app/hoshizora_hiroba/ios/Flutter/ephemeral",
+      "!!app/hoshizora_hiroba/android/.gradle"
     ]
   },
   "formatter": { "enabled": true, "indentStyle": "space", "indentWidth": 2 },
