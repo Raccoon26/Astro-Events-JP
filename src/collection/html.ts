@@ -44,7 +44,10 @@ function cleanText(node: AnyNode | undefined | null): string {
   if ('children' in node) return node.children.map(cleanText).join(' ');
   return 'data' in node ? node.data : '';
 }
-function nodes(html: string, context: ParseContext) {
+export function parseBoundedHtml(
+  html: string,
+  context: Pick<ParseContext, 'limits'>,
+) {
   if (new TextEncoder().encode(html).length > context.limits.maxBytes)
     throw new CollectionError('body-too-large');
   let count = 0,
@@ -121,7 +124,7 @@ export async function parseHtml(
   context: ParseContext,
   rules: HtmlRules = context.rules ?? {},
 ): Promise<ParsedDocument> {
-  const root = nodes(html, context);
+  const root = parseBoundedHtml(html, context);
   const declaredBase = selectOne('base[href]', root)?.attribs.href;
   if (declaredBase) {
     const base = officialLink(declaredBase, context);
