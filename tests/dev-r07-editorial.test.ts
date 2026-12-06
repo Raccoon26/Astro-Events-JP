@@ -1,0 +1,777 @@
+import { randomBytes } from 'node:crypto';
+import { readdirSync, readFileSync } from 'node:fs';
+import { convertV4MiniflareOptions, Miniflare } from 'miniflare';
+import { afterEach, expect, it } from 'vitest';
+import {
+  openFixture,
+  sample,
+  seedOne,
+  seedTime,
+} from '../app/r07-local/runtime';
+import { contentKinds } from '../src/astronomy/contracts';
+import { digest } from '../src/collection/text';
+import { workshop } from '../src/editorial/api';
+import { planX } from '../src/editorial/compose';
+import {
+  deliveryWindow,
+  readMemberPreferences,
+  readPreferences,
+} from '../src/editorial/preferences';
+import { EditorialStudio } from '../src/editorial/studio';
+import { validateLength } from '../src/posts/length';
+import { PostStore } from '../src/posts/store';
+import { D1SourceRegistry } from '../src/registry';
+import { VerificationStore } from '../src/verification/store';
+import { NOW, usage } from './collection-fixtures';
+import { verificationFixture } from './verification-fixtures';
+
+const running: Miniflare[] = [];
+afterEach(async () => {
+  await Promise.all(running.splice(0).map((runtime) => runtime.dispose()));
+});
+async function fixture(all = false) {
+  const runtime = new Miniflare(
+    convertV4MiniflareOptions({
+      modules: true,
+      script:
+        'export default {fetch(){return new Response(null,{status:404})}}',
+      d1Databases: ['EDITORIAL'],
+      host: '127.0.0.1',
+      port: 0,
+    }),
+  );
+  running.push(runtime);
+  const db = await runtime.getD1Database('EDITORIAL');
+  const operator = randomBytes(32).toString('hex');
+  const env = await openFixture(db, operator, all);
+  return {
+    ...env,
+    db,
+    call: (
+      route: string,
+      method = 'GET',
+      body?: object,
+      headers?: HeadersInit,
+    ) =>
+      env.request(
+        new Request('https://editorial.fixture.local/v1/admin/' + route, {
+          method,
+          headers: headers ?? {
+            authorization: 'Bearer ' + operator,
+            'content-type': 'application/json',
+          },
+          ...(body ? { body: JSON.stringify(body) } : {}),
+        }),
+      ),
+  };
+}
+type Fixture = Awaited<ReturnType<typeof fixture>>;
+
+const pref = (revision = 1, overrides: Record<string, unknown> = {}) => ({
+  enabled: true,
+  timeZone: 'Asia/Tokyo',
+  revision,
+  quietHours: { startLocal: '22:00', endLocal: '07:00' },
+  dailyAt: '07:30',
+  weeklyAt: '09:00',
+  weeklyDay: 1,
+  minimumImportance: 0,
+  categories: Object.fromEntries(
+    contentKinds.map((k) => [
+      k,
+      k === 'fact'
+        ? 'immediate'
+        : k === 'equipment'
+          ? 'daily'
+          : k === 'observing-guide'
+            ? 'daily'
+            : k === 'history'
+              ? 'weekly'
+              : 'off',
+    ]),
+  ),
+  ...overrides,
+});
+
+async function approve(
+  env: Fixture,
+  id: string,
+  channel: 'x' | 'telegram',
+  withdraw = false,
+) {
+  const draft = (await env.studio.prepare(id, channel, false, withdraw))!;
+  expect(draft?.state).toBe('draft');
+  expect(
+    await env.studio.approve(draft.id, draft.fingerprint, 'test-staff', true),
+  ).toBe(true);
+  return draft;
+}
+async function queued(env: Fixture, id = 'r07-fact') {
+  const draft = await approve(env, id, 'telegram');
+  expect(await env.delivery.schedule('reader-a', draft.id)).not.toBeNull();
+  const batch = await env.delivery.assemble('reader-a');
+  expect(batch?.parts.map((p) => p.part)).toEqual(['copy', 'management']);
+  return { draft, copy: batch!.parts[0]!.id, manage: batch!.parts[1]!.id };
+}
+
+for (const [index, names] of [
+  contentKinds.slice(0, 6),
+  contentKinds.slice(6),
+].entries()) {
+  it('creates approved-fact Japanese drafts for six kinds in group ' +
+    (index + 1), async () => {
+    const e = await fixture(true);
+    const sources = new Set<string>();
+    for (const kind of names) {
+      const id = 'r07-' + kind;
+      const proposed = (await e.studio.prepare(id, 'x'))!;
+      const copy = (await e.studio.preview(proposed.id))!.preview!;
+      expect(copy.state).toBe('draft');
+      expect(copy.kind).toBe(kind);
+      expect(copy.origin).toBe('original-editorial');
+      expect(copy.parts.length).toBeGreaterThan(0);
+      sources.add(copy.sourceUrl!);
+      for (const part of copy.parts) {
+        expect(validateLength(part.text)).toMatchObject({
+          valid: true,
+          weightedLength: part.weightedLength,
+        });
+        expect(part.weightedLength).toBeLessThanOrEqual(280);
+        expect(part.text).toContain(copy.sourceUrl);
+        expect(part.text).toMatch(/#[\p{Script=Han}]+/u);
+      }
+      if (kind === 'research') {
+        expect(copy.text).toContain('査読前');
+        expect(copy.text).toContain('仮説');
+        expect(copy.text).toContain('arXiv：2612.12345v2');
+        expect(
+          copy.parts.every((part) =>
+            part.text.includes('実際の銀河に一般化できません'),
+          ),
+        ).toBe(true);
+        expect(
+          await e.studio.approve(
+            proposed.id,
+            proposed.fingerprint,
+            'test-staff',
+          ),
+        ).toBe(false);
+      }
+      if (kind === 'history') {
+        expect(copy.text).toContain('1900年2月');
+        expect(copy.text).not.toContain('1900年2月1日');
+      }
+      if (kind === 'equipment') expect(copy.text).toContain('0.08 ±0.002 m');
+      if (kind === 'space-weather') {
+        expect(copy.text).toContain('誤差は未確認');
+        expect(copy.text).toContain('観測結果ではありません');
+      }
+      const telegram = await e.studio.prepare(id, 'telegram');
+      expect(telegram?.state).toBe('draft');
+    }
+    expect(sources.size).toBe(6);
+  }, 35000);
+}
+
+it('preserves mandatory text and exact URLs across an X thread or holds a long claim', () => {
+  const link = 'https://example.jp/report';
+  const caveat = 'この結果は試料の範囲内です。';
+  const credit = 'クレジット：合成資料';
+  const title = '天文資料（1/8）🌙';
+  const reporting = ['銀河'.repeat(41), '観測'.repeat(41)];
+  const parts = planX(
+    title,
+    reporting,
+    [caveat],
+    [credit, link, '#天文'],
+    [link],
+  );
+  expect(parts).toHaveLength(2);
+  for (const [i, part] of parts.entries()) {
+    expect(part.text).toContain(title + '（' + (i + 1) + '/2）');
+    expect(part.text).toContain(caveat);
+    expect(part.text).toContain(credit);
+    expect(part.text).toContain(link);
+  }
+  expect(
+    planX(title, ['超過'.repeat(300)], [caveat], [credit, link], [link]),
+  ).toEqual([]);
+  expect(
+    planX(title, ['https://unexpected.example/'], [], [link], [link]),
+  ).toEqual([]);
+});
+
+it('tests distinct source, text, translation, original, thumbnail, link and absent rights', async () => {
+  const e = await fixture();
+  await seedOne(e.catalog, sample('celestial-object'));
+  await seedOne(e.catalog, sample('official-photo', { photo: 'thumbnail' }));
+  await seedOne(
+    e.catalog,
+    sample('official-photo', { id: 'r07-photo-linked', photo: 'link' }),
+  );
+  await seedOne(
+    e.catalog,
+    sample('official-photo', { id: 'r07-photo-original', photo: 'attachment' }),
+  );
+  e.advance(seedTime + 86400000);
+  await seedOne(
+    e.catalog,
+    sample('official-photo', { id: 'r07-photo-hidden', photo: 'hidden' }),
+  );
+  await seedOne(e.catalog, sample('fact', { translated: true }));
+  const thumb = await e.studio.target('r07-official-photo', 'telegram');
+  expect(thumb).toMatchObject({
+    state: 'draft',
+    preview: [{ variant: 'thumbnail', credits: ['星空ひろば 合成画像'] }],
+  });
+  const original = await e.studio.target('r07-photo-original', 'telegram');
+  expect(original).toMatchObject({
+    state: 'draft',
+    preview: [{ variant: 'original' }],
+  });
+  expect(await e.studio.target('r07-photo-linked', 'telegram')).toMatchObject({
+    state: 'draft',
+    preview: [{ variant: 'link', url: 'https://example.jp/r07/photo-source' }],
+  });
+  expect(await e.studio.target('r07-photo-hidden', 'telegram')).toMatchObject({
+    state: 'editorial-wait',
+    preview: [],
+  });
+  expect(await e.studio.target('r07-fact', 'x')).toMatchObject({
+    state: 'rights-wait',
+  });
+  expect(await e.studio.target('r07-fact', 'telegram')).toMatchObject({
+    state: 'draft',
+    origin: 'translated',
+  });
+  await e.catalog.revokeSource('r07-source', 'r07-fixture-1');
+  expect(await e.studio.target('r07-photo-linked', 'telegram')).toMatchObject({
+    state: 'verification-wait',
+  });
+}, 35000);
+
+it('uses current catalogue IDs and aliases, exposes ambiguity, and accepts personal X only', async () => {
+  const e = await fixture();
+  await seedOne(e.catalog, sample('celestial-object'));
+  await seedOne(
+    e.catalog,
+    sample('celestial-object', { id: 'r07-ic-other', astronomyAlias: true }),
+  );
+  for (const [q, item] of [
+    ['Ｍ ３１', 'r07-celestial-object'],
+    ['NGC 224', 'r07-celestial-object'],
+    ['IC 93', 'r07-ic-other'],
+  ]) {
+    const r = await e.call('object-lookup?q=' + encodeURIComponent(q!));
+    expect(r.status).toBe(200);
+    expect(await r.json()).toMatchObject({
+      selectionRequired: false,
+      items: [{ id: item }],
+    });
+  }
+  const r = await e.call('object-lookup?q=Andromeda%20Galaxy');
+  const ambig = (await r.json()) as {
+    selectionRequired: boolean;
+    items: unknown[];
+  };
+  expect(ambig.selectionRequired).toBe(true);
+  expect(ambig.items).toHaveLength(2);
+  const draft = (await e.studio.prepare('r07-celestial-object', 'x', true))!;
+  const copy = (await e.studio.preview(draft.id))!.preview!;
+  expect(copy).toMatchObject({ purpose: 'personal-photo', preview: [] });
+  expect(copy.text).toContain('【撮影した天体】アンドロメダ銀河');
+  expect(copy.text).not.toContain('距離');
+  await expect(
+    e.studio.prepare('r07-ic-other', 'telegram', true),
+  ).rejects.toThrow('DRAFT_INPUT');
+}, 30000);
+
+it('keeps manual publication idempotent and version-fenced, and treats related drafts as review only', async () => {
+  const e = await fixture();
+  const current = await seedOne(e.catalog, sample('fact'));
+  await seedOne(e.catalog, sample('fact', { id: 'r07-fact-other' }));
+  const first = await approve(e, 'r07-fact', 'x');
+  const other = await approve(e, 'r07-fact-other', 'x');
+  expect((await e.studio.prepare('r07-fact', 'x'))?.id).toBe(first.id);
+  expect(await e.studio.relatedDrafts(first.id)).toContainEqual(
+    expect.objectContaining({ id: other.id, reason: 'similar-title' }),
+  );
+  await expect(
+    e.studio.recordPosted(
+      first.id,
+      first.fingerprint,
+      'staff',
+      'https://x.com.evil.example/a/status/1',
+    ),
+  ).rejects.toThrow('INVALID_POST_URL');
+  const url = 'https://x.com/fictional/status/42';
+  const receipt = await e.studio.recordPosted(
+    first.id,
+    first.fingerprint,
+    'staff',
+    url,
+  );
+  expect(receipt?.postedAt).toBe(seedTime);
+  expect(
+    await e.studio.recordPosted(first.id, first.fingerprint, 'staff', url),
+  ).toEqual(receipt);
+  expect(
+    await e.studio.recordPosted(other.id, other.fingerprint, 'staff', url),
+  ).toBeNull();
+  e.advance(seedTime + 86400000);
+  await seedOne(e.catalog, sample('fact', { revision: 2, correction: true }), {
+    revision: 1,
+    epoch: current.epoch,
+  });
+  expect(await e.studio.preview(first.id)).toMatchObject({
+    state: 'correction-required',
+    preview: null,
+    publication: receipt,
+  });
+  const revised = await approve(e, 'r07-fact', 'x');
+  expect(revised.id).not.toBe(first.id);
+  expect((await e.studio.preview(revised.id))?.preview?.text).toContain(
+    '【訂正】',
+  );
+}, 30000);
+
+it('fences withdrawn copies and creates a distinct text-free correction notice for a prior recipient', async () => {
+  const e = await fixture();
+  const current = await seedOne(e.catalog, sample('fact'));
+  expect(await e.delivery.preferences('reader-a', '1100', pref(), 0)).toBe(
+    true,
+  );
+  expect(await e.delivery.preferences('reader-b', '1101', pref(), 0)).toBe(
+    true,
+  );
+  const original = await queued(e);
+  expect(await e.delivery.dispatch(original.copy, e.simulator)).toMatchObject({
+    state: 'sent',
+  });
+  const evidence = {
+    target: 'document',
+    sourceId: 'r07-source',
+    document: 'sample-1',
+    excerpt: '資料は正式に撤回されました。',
+    interpretation: 'contradicts' as const,
+  };
+  expect(
+    (
+      await e.catalog.hold(
+        'r07-fact',
+        { revision: 1, epoch: current.epoch },
+        'fixture-editor',
+        '撤回',
+        evidence,
+        'withdrawal',
+      )
+    ).state,
+  ).toBe('withdrawal');
+  expect(await e.studio.preview(original.draft.id)).toMatchObject({
+    state: 'withdrawn',
+    preview: null,
+  });
+  expect(await e.delivery.dispatch(original.manage, e.simulator)).toMatchObject(
+    { state: 'held' },
+  );
+  const withdrawn = await approve(e, 'r07-fact', 'telegram', true);
+  expect((await e.studio.preview(withdrawn.id))?.preview?.text).not.toContain(
+    '光年',
+  );
+  expect(await e.delivery.schedule('reader-b', withdrawn.id)).toBeNull();
+  expect(await e.delivery.schedule('reader-a', withdrawn.id)).not.toBeNull();
+  const next = await e.delivery.assemble('reader-a');
+  expect(
+    await e.delivery.dispatch(next!.parts[0]!.id, e.simulator),
+  ).toMatchObject({ state: 'sent' });
+  expect(e.simulator.requests).toHaveLength(2);
+}, 30000);
+
+it('computes JST cross-midnight quiet, daily and weekly delivery and parses only app-inbox preferences', () => {
+  const late = Date.parse('2026-12-06T15:05:00Z');
+  const setting = readPreferences(pref())!;
+  expect(deliveryWindow(setting, 'fact', 35, late)?.due).toBe(
+    Date.parse('2026-12-06T22:00:00Z'),
+  );
+  expect(deliveryWindow(setting, 'equipment', 35, late)).toEqual({
+    cadence: 'daily',
+    due: Date.parse('2026-12-06T22:30:00Z'),
+    key: '2026-12-07',
+  });
+  expect(deliveryWindow(setting, 'history', 35, late)).toEqual({
+    cadence: 'weekly',
+    due: Date.parse('2026-12-07T00:00:00Z'),
+    key: '2026-12-07',
+  });
+  expect(deliveryWindow(setting, 'news', 99, late)).toBeNull();
+  expect(readPreferences(pref(1, { weeklyDay: 8 }))).toBeNull();
+  expect(
+    readPreferences(
+      pref(1, { quietHours: { startLocal: '07:00', endLocal: '07:00' } }),
+    ),
+  ).toBeNull();
+  expect(
+    readMemberPreferences({
+      ...pref(),
+      version: 1,
+      channel: 'telegram',
+      correctionNotices: true,
+    }),
+  ).toBeNull();
+  expect(
+    readMemberPreferences({
+      ...pref(),
+      version: 1,
+      channel: 'app-inbox',
+      correctionNotices: false,
+    }),
+  ).toMatchObject({ correctionNotices: false });
+});
+
+it('assembles daily and weekly Japanese digests with approved items and independent A/B', async () => {
+  const e = await fixture();
+  for (const name of ['equipment', 'observing-guide', 'history'] as const)
+    await seedOne(e.catalog, sample(name));
+  expect(await e.delivery.preferences('reader-a', '1100', pref(), 0)).toBe(
+    true,
+  );
+  const approvals = [];
+  for (const name of ['equipment', 'observing-guide', 'history'] as const) {
+    const draft = await approve(e, 'r07-' + name, 'telegram');
+    approvals.push(await e.delivery.schedule('reader-a', draft.id));
+    expect(await e.delivery.schedule('reader-a', draft.id)).toBeNull();
+  }
+  expect(await e.delivery.assemble('reader-a')).toBeNull();
+  e.advance(approvals[0]!.due);
+  const daily = (await e.delivery.assemble('reader-a'))!;
+  expect(
+    await e.delivery.dispatch(daily.parts[1]!.id, e.simulator),
+  ).toMatchObject({ state: 'unchanged' });
+  expect(
+    await e.delivery.dispatch(daily.parts[0]!.id, e.simulator),
+  ).toMatchObject({ state: 'sent' });
+  expect(
+    await e.delivery.dispatch(daily.parts[1]!.id, e.simulator),
+  ).toMatchObject({ state: 'sent' });
+  const [copy, management] = e.simulator.requests.map((x) => x.payload.text);
+  expect(copy).toContain('日次まとめ');
+  expect(copy).toContain('はじめての星空観察');
+  expect(copy).toContain('口径と倍率を区別する');
+  expect(management).toContain('天文配信の確認');
+  expect(management).not.toContain('はじめての星空観察');
+  expect(await e.delivery.assemble('reader-a')).toBeNull();
+  e.advance(approvals[2]!.due);
+  const weekly = (await e.delivery.assemble('reader-a'))!;
+  expect(
+    await e.delivery.dispatch(weekly.parts[0]!.id, e.simulator),
+  ).toMatchObject({ state: 'sent' });
+  expect(e.simulator.requests[2]?.payload.text).toContain('週次まとめ');
+}, 30000);
+
+it('holds scheduled content when consent changes or current verification lapses', async () => {
+  const e = await fixture();
+  await seedOne(
+    e.catalog,
+    sample('fact', { expires: '2026-12-13T00:00:00.000Z' }),
+  );
+  expect(await e.delivery.preferences('reader-a', '1100', pref(), 0)).toBe(
+    true,
+  );
+  expect(await e.delivery.preferences('reader-b', '1101', pref(), 0)).toBe(
+    true,
+  );
+  const { copy, draft } = await queued(e);
+  expect(await e.delivery.preferences('reader-a', '2888', pref(2), 1)).toBe(
+    false,
+  );
+  expect(
+    await e.delivery.preferences(
+      'reader-a',
+      '1100',
+      pref(2, { enabled: false }),
+      1,
+    ),
+  ).toBe(true);
+  expect(await e.delivery.dispatch(copy, e.simulator)).toMatchObject({
+    state: 'held',
+  });
+  await e.delivery.schedule('reader-b', draft.id);
+  const batch = (await e.delivery.assemble('reader-b'))!;
+  e.advance(Date.parse('2026-12-13T00:00:00.000Z'));
+  expect(
+    await e.delivery.dispatch(batch.parts[0]!.id, e.simulator),
+  ).toMatchObject({ state: 'held' });
+  expect(e.simulator.requests).toHaveLength(0);
+}, 30000);
+
+it('replays a known 429 after Retry-After, reconciles an unknown response by exact echo, and leaves confirmed A alone', async () => {
+  const e = await fixture();
+  await seedOne(e.catalog, sample('fact'));
+  await e.delivery.preferences('reader-a', '1100', pref(), 0);
+  const { copy, manage, draft } = await queued(e);
+  const preview = (await e.studio.preview(draft.id))!.preview!;
+  e.simulator.faults.push(() => ({
+    status: 429,
+    body: { parameters: { retry_after: 2 } },
+  }));
+  expect(await e.delivery.dispatch(copy, e.simulator)).toMatchObject({
+    state: 'failed',
+  });
+  expect(await e.delivery.dispatch(copy, e.simulator)).toMatchObject({
+    state: 'unchanged',
+  });
+  e.advance(e.clock() + 2000);
+  const result = await Promise.allSettled([
+    e.delivery.dispatch(copy, e.simulator),
+    e.delivery.dispatch(copy, e.simulator),
+  ]);
+  expect(
+    result.filter((x) => x.status === 'fulfilled' && x.value.state === 'sent'),
+  ).toHaveLength(1);
+  expect(e.simulator.requests[1]?.payload.text).toBe(preview.text);
+  expect(e.simulator.requests[1]?.payload.link_preview_options).toEqual({
+    is_disabled: true,
+  });
+  e.simulator.faults.push((request) => {
+    e.simulator.messages.set(420, {
+      message_id: 420,
+      text: request.payload.text,
+      chat: { id: request.payload.chat_id },
+    });
+    return { status: 503, body: {} };
+  });
+  expect(await e.delivery.dispatch(manage, e.simulator)).toMatchObject({
+    state: 'uncertain',
+  });
+  expect(await e.delivery.dispatch(manage, e.simulator)).toMatchObject({
+    state: 'unchanged',
+  });
+  expect(await e.delivery.reconcile(manage, 421, e.simulator)).toBe(false);
+  expect(await e.delivery.reconcile(manage, 420, e.simulator)).toBe(true);
+  expect(await e.delivery.dispatch(copy, e.simulator)).toMatchObject({
+    state: 'unchanged',
+  });
+  expect(e.simulator.requests).toHaveLength(3);
+}, 30000);
+
+it('recovers a lease before dispatch but keeps an interrupted transfer uncertain', async () => {
+  const e = await fixture();
+  await seedOne(e.catalog, sample('fact'));
+  await e.delivery.preferences('reader-a', '1100', pref(), 0);
+  const { copy, manage } = await queued(e);
+  const expire = e.clock() - 1000;
+  const set = (id: string, started: number | null) =>
+    e.studio
+      .sql(
+        "UPDATE r07_outbox SET state='sending',owner=?,lease=?,attempts=1,started=? WHERE id=?",
+        'worker-fixture',
+        expire,
+        started,
+        id,
+      )
+      .run();
+  await set(copy, null);
+  expect(await e.delivery.recover(copy)).toMatchObject({ state: 'pending' });
+  expect(await e.delivery.dispatch(copy, e.simulator)).toMatchObject({
+    state: 'sent',
+  });
+  await set(manage, expire - 1000);
+  expect(await e.delivery.recover(manage)).toMatchObject({
+    state: 'uncertain',
+  });
+  expect(await e.delivery.dispatch(manage, e.simulator)).toMatchObject({
+    state: 'unchanged',
+  });
+  expect(e.simulator.requests).toHaveLength(1);
+  expect(
+    (await e.db.prepare('PRAGMA foreign_key_check').all()).results,
+  ).toEqual([]);
+  await expect(
+    e.db.batch([
+      e.db.prepare("UPDATE r07_outbox SET state='held' WHERE id=?").bind(copy),
+      e.db
+        .prepare("UPDATE r07_outbox SET batch='invalid-fk' WHERE id=?")
+        .bind(manage),
+    ]),
+  ).rejects.toThrow();
+  expect(
+    await e.db
+      .prepare('SELECT state FROM r07_outbox WHERE id=?')
+      .bind(copy)
+      .first('state'),
+  ).toBe('sent');
+}, 30000);
+
+it('restricts draft operations to the operator and stops when account headroom cannot be confirmed', async () => {
+  const e = await fixture();
+  expect(
+    (
+      await e.call('x-drafts', 'GET', undefined, {
+        authorization: 'Bearer app-member',
+      })
+    ).status,
+  ).toBe(404);
+  expect(
+    (await e.call('x-drafts', 'GET', undefined, { cookie: 'session=isolated' }))
+      .status,
+  ).toBe(404);
+  expect((await e.call('x-drafts')).status).toBe(200);
+  const noBudget = new EditorialStudio(e.db, e.catalog, () => null, e.clock);
+  expect(await noBudget.budget()).toBe(false);
+  for (let i = 0; i < 22; i++) expect(await e.studio.budget()).toBe(true);
+  expect(await e.studio.budget()).toBe(false);
+  expect((await e.call('x-drafts')).status).toBe(503);
+  e.advance(e.clock() + 86400000);
+  expect(await e.studio.budget()).toBe(true);
+  expect(e.simulator.requests).toHaveLength(0);
+}, 30000);
+
+it('matches the mobile member inbox wire fixture without admitting a Telegram preference', () => {
+  const fixture = JSON.parse(
+    readFileSync(
+      'app/hoshizora_hiroba/test/r07_science_preferences.json',
+      'utf8',
+    ),
+  );
+  expect(readMemberPreferences(fixture)).toEqual(fixture);
+  expect(readMemberPreferences({ ...fixture, channel: 'telegram' })).toBeNull();
+});
+
+it('previews an original current Verified event through the workshop without duplicating its Outbox', async () => {
+  const e = await fixture();
+  for (const filename of readdirSync('migrations')
+    .filter((path) => path.endsWith('.sql'))
+    .sort()) {
+    for (const query of readFileSync('migrations/' + filename, 'utf8')
+      .split(';')
+      .map((sql) => sql.trim())
+      .filter(Boolean))
+      await e.db.prepare(query).run();
+  }
+  await e.db
+    .prepare(
+      "INSERT INTO deployment_identity VALUES(1,'staging','astro-events-jp-staging',2,?)",
+    )
+    .bind(NOW)
+    .run();
+  const { ctx, packet } = await verificationFixture();
+  const c = ctx.candidate;
+  await new D1SourceRegistry(e.db).register(ctx.source);
+  const statement = (query: string, ...values: unknown[]) =>
+    e.db.prepare(query).bind(...values);
+  await e.db.batch([
+    statement(
+      'INSERT INTO source_approvals VALUES(?,?,?)',
+      ctx.source.id,
+      JSON.stringify(ctx.approval),
+      NOW,
+    ),
+    statement(
+      'INSERT INTO event_candidates(candidate_id,source_id,official_url,fingerprint,payload,first_seen_at,last_seen_at) VALUES(?,?,?,?,?,?,?)',
+      c.id,
+      c.sourceId,
+      c.officialUrl,
+      c.fingerprint,
+      JSON.stringify(c),
+      NOW,
+      NOW,
+    ),
+    statement(
+      'INSERT INTO candidate_versions VALUES(?,?,?,?)',
+      c.id,
+      c.fingerprint,
+      JSON.stringify(c),
+      NOW,
+    ),
+    statement(
+      'INSERT INTO collection_documents(source_id,url,digest,succeeded_at,changed_at,complete) VALUES(?,?,?,?,?,1)',
+      c.sourceId,
+      c.originalUrl,
+      'a'.repeat(64),
+      NOW,
+      NOW,
+    ),
+  ]);
+  const options = {
+    enabled: true,
+    localOnly: true,
+    clock: () => Date.parse(NOW),
+  };
+  const verifier = new VerificationStore(e.db, options);
+  const preview = await verifier.preview(c.id, packet);
+  if (!preview?.loaded || !preview.result.event)
+    throw Error('Missing fixture event');
+  await verifier.commit(preview.loaded, preview.result, usage);
+  const event = preview.result.event.stableEventId;
+  const events = new PostStore(e.db, options);
+  const expected = await events.preview(event, 'observation');
+  const operator = randomBytes(32).toString('hex');
+  const response = await workshop(
+    new Request(
+      'https://editorial.fixture.local/v1/admin/event-drafts/' +
+        event +
+        '?kind=observation',
+      {
+        headers: { authorization: 'Bearer ' + operator },
+      },
+    ),
+    {
+      studio: e.studio,
+      delivery: e.delivery,
+      simulator: e.simulator,
+      operatorHash: await digest(operator),
+      events,
+    },
+  );
+  expect(response.status).toBe(200);
+  expect(await response.json()).toEqual(expected);
+  expect(
+    await e.db.prepare('SELECT count(*) AS n FROM generated_posts').first('n'),
+  ).toBe(0);
+  expect(
+    await e.db.prepare('SELECT count(*) AS n FROM r07_outbox').first('n'),
+  ).toBe(0);
+}, 35000);
+
+it('retires old unassembled intents while retaining the draft and recording no receipt', async () => {
+  const e = await fixture();
+  await seedOne(e.catalog, sample('fact'));
+  await e.delivery.preferences('reader-a', '1100', pref(), 0);
+  const d = await approve(e, 'r07-fact', 'telegram');
+  await e.delivery.schedule('reader-a', d.id);
+  e.advance(e.clock() + 9 * 86400000);
+  expect(await e.delivery.retireExpired()).toEqual({ retired: 1 });
+  expect(await e.delivery.retireExpired()).toEqual({ retired: 0 });
+  expect(await e.delivery.assemble('reader-a')).toBeNull();
+  expect(await e.studio.row(d.id)).not.toBeNull();
+  expect(e.simulator.requests).toHaveLength(0);
+}, 30000);
+
+it('deduplicates identical Telegram copy for one person and rechecks a grant that expires before the head', async () => {
+  const e = await fixture();
+  const canonical = 'https://example.jp/r07/shared-source';
+  const a = sample('fact', { sourceUrl: canonical });
+  const b = sample('fact', { id: 'r07-shared-copy', sourceUrl: canonical });
+  const until = '2026-12-06T12:05:00.000Z';
+  a.content.textRights.find(
+    (right) => right.channel === 'telegram',
+  )!.expiresAt = until;
+  b.content.textRights.find(
+    (right) => right.channel === 'telegram',
+  )!.expiresAt = until;
+  await seedOne(e.catalog, a);
+  await seedOne(e.catalog, b);
+  await e.delivery.preferences('reader-a', '1100', pref(), 0);
+  const first = await approve(e, 'r07-fact', 'telegram');
+  const second = await approve(e, 'r07-shared-copy', 'telegram');
+  expect(first.fingerprint).not.toBe(second.fingerprint);
+  expect(await e.delivery.schedule('reader-a', first.id)).not.toBeNull();
+  expect(await e.delivery.schedule('reader-a', second.id)).toBeNull();
+  const batch = (await e.delivery.assemble('reader-a'))!;
+  e.advance(Date.parse(until));
+  expect(await e.catalog.detail('r07-fact')).not.toBeNull();
+  expect(
+    await e.delivery.dispatch(batch.parts[0]!.id, e.simulator),
+  ).toMatchObject({ state: 'held' });
+  expect(e.simulator.requests).toHaveLength(0);
+}, 30000);
