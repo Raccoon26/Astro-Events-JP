@@ -222,3 +222,7 @@ DEV-10R-A는 Windows E 로컬 DNS pin·피어·TLS의 요청 전 검증을 완�
 ## DEV-R01 화면·Foundation·천문 콘텐츠 계약
 
 DEV-R00 및 디자인 v1/v2를 바탕으로 68개 화면의 경로·API·상태를 추적하고, 천문 콘텐츠 12종의 DTO와 검증·권리 판정 계약을 추가했다. 계약 테스트는 합성 자료를 사용한다. Foundation 적용 후보는 고정했으며 코드 이식은 대상 앱 권리 확인 대기다. 기존 운영 차단과 DEV-R02 별도 승인 조건을 유지한다. [DEV-R01 결과 및 검증 근거](docs/dev-r01/completion.md)
+
+## DEV-R02 무인 수집 경로 격리 검증
+
+3시간 슬롯과 source·lane 예산, lease 복구 및 Ed25519 검역 인수를 합성 환경에서 검증한다. 관리형 운영 경로는 제공자 약정·Free 한도·PC OFF/피어 실증 승인 대기다. 기존 Workers 및 Node 전송 보안 조건을 유지한다. [DEV-R02 인수](docs/dev-r02/completion.md)
