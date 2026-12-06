@@ -1,3 +1,9 @@
+# DEV-R04 과학적 검증과 격리 천문 데이터베이스
+
+12개 천문 분야의 R01 DTO를 R03 서명 인수와 연결했다. 자동 규칙 검사, 문서·주장 근거 대조, 독립 편집 승인, 판본·권리·철회 및 현재성 확인을 격리 D1에서 검증한다. 천체 색인과 관련 사진·연구 조회, 앱용 읽기 계약을 제공한다. [합성 완료 증거](docs/dev-r04/completion.md) · [스키마·이력](docs/dev-r04/database.md) · [과학·권리·읽기](docs/dev-r04/quality-and-api.md)
+
+DEV-R02의 READY_FOR_CONTROLLED_TEST를 유지한다. 실제 출처 승인, 편집자/권리자 승인, 원격 스키마·Worker 진입점·CPU·실제 발송은 별도 검증과 승인이 필요하다. DEV-R05는 별도 승인으로 시작한다.
+
 # DEV-R03 천문정보 합성 인수 및 격리
 
 12개 분야의 DEV-R01 DTO와 15개 비활성 출처 후보를 DEV-R02 서명 인수에 연결했다. 합성 문서만 처리하며 JSON·RSS/Atom·HTML 정규화, 현재 승인·독립 예산·재개, 중복·변경·정정, 사진 권리 힌트를 격리 D1에서 검증한다. 기존 47현·VTuber 행사 수집기와 운영 경계를 보존한다. [구현·감사](docs/dev-r03/completion.md) · [캡처 및 인수](docs/dev-r03/ingestion.md) · [후보 출처](docs/dev-r03/sources.md)

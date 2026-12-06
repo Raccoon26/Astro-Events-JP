@@ -155,6 +155,9 @@ const right: Check = (value) =>
     credit: nullable(label),
   });
 const rights = list(right, channels.length * rightsActions.length);
+export function validRights(value: unknown): boolean {
+  return rights(value);
+}
 const media: Check = (value) =>
   shape(value, {
     id,
