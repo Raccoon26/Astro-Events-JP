@@ -1,3 +1,7 @@
+# DEV-R06 회원·커뮤니티·포토갤러리
+
+별도 디버그 앱과 격리 workerd에서 회원 인증, 게시판, 포토갤러리, 알림함과 신고를 검증한다. [구현](docs/dev-r06/completion.md) · [요구사항 대조](docs/dev-r06/audit.md) · [비용](docs/dev-r06/budget.md). 기존 Worker와 운영 스키마를 보존하며 가입·업로드·푸시의 실운영은 별도 승인이다. DEV-R02는 READY_FOR_CONTROLLED_TEST로 유지한다.
+
 # DEV-R05 星空ひろば 공개 정보 열람 앱
 
 독립 Flutter 모듈에서 다섯 하단 탭, 12개 천문 분야, 이벤트·천체 검색, 판본과 권리 표시, 게스트 화면, 격리 오프라인 요약을 제공한다. 실제 Worker 공개 경로 없이 R04 합성 응답과 연동한다. [구현 및 검증](docs/dev-r05/completion.md) · [Foundation 재사용](docs/dev-r05/foundation.md) · [읽기 계약과 운영비](docs/dev-r05/reading-and-cost.md)

@@ -5,6 +5,7 @@ import 'package:go_router/go_router.dart';
 import 'components.dart';
 import 'data.dart';
 import 'models.dart';
+import 'membership/profile.dart';
 import 'visuals.dart';
 
 final homeFeed = FutureProvider.autoDispose(
@@ -366,6 +367,7 @@ class _DetailBody extends StatelessWidget {
         ],
         const SizedBox(height: 12),
         Text(value.entry.summary),
+        ReadingSave('content', '${value.entry.kind.route}--${value.entry.key}'),
         if (value.entry.kind == ContentKind.object)
           TextButton.icon(
             onPressed: () => context.push(

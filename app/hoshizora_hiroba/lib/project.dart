@@ -4,6 +4,11 @@ import 'package:go_router/go_router.dart';
 import 'app.dart';
 import 'browse_pages.dart';
 import 'info_pages.dart';
+import 'membership/board.dart';
+import 'membership/editor.dart';
+import 'membership/profile.dart';
+import 'membership/search.dart';
+import 'membership/widgets.dart';
 import 'models.dart';
 import 'visuals.dart';
 
@@ -38,7 +43,7 @@ FoundationConfig hiroba({String? fontFamily}) => FoundationConfig(
     'events': (_) => const EventsPage(),
     'community': (_) => const CommunityPage(),
     'search': (_) => const SearchPage(),
-    'profile': (_) => const ProfilePage(),
+    'profile': (_) => const AccountPage(fallback: ProfilePage()),
   },
   branchRoutes: {
     'home': [
@@ -74,11 +79,57 @@ FoundationConfig hiroba({String? fontFamily}) => FoundationConfig(
             _checked(() => EventDetailPage(id(state.pathParameters['id']))),
       ),
     ],
+    'community': [
+      GoRoute(
+        path: '/community/compose',
+        builder: (_, state) => MembershipGate(
+          builder: (client) => PostEditor(
+            client,
+            gallery: state.uri.queryParameters['kind'] == 'gallery',
+            post: int.tryParse(state.uri.queryParameters['id'] ?? ''),
+          ),
+        ),
+      ),
+      GoRoute(
+        path: '/community/posts/:post',
+        builder: (_, state) {
+          final post = int.tryParse(state.pathParameters['post'] ?? '');
+          return post == null || post <= 0
+              ? const _Unavailable()
+              : MembershipGate(builder: (client) => ThreadPage(client, post));
+        },
+      ),
+      GoRoute(
+        path: '/community/member/:id',
+        builder: (_, state) => _checked(() {
+          final target = id(state.pathParameters['id']);
+          return MembershipGate(
+            builder: (client) => PersonPage(client, target),
+          );
+        }),
+      ),
+    ],
     'search': [
       GoRoute(
         path: '/search/results',
         builder: (_, state) =>
             SearchResultsPage(state.uri.queryParameters['q'] ?? ''),
+      ),
+      GoRoute(
+        path: '/search/community',
+        builder: (_, state) => MembershipGate(
+          builder: (client) =>
+              CommunitySearch(client, state.uri.queryParameters['q'] ?? ''),
+        ),
+      ),
+    ],
+    'profile': [
+      GoRoute(
+        path: '/profile/section/:section',
+        builder: (_, state) => MembershipGate(
+          builder: (client) =>
+              AccountSection(client, state.pathParameters['section'] ?? ''),
+        ),
       ),
     ],
   },
