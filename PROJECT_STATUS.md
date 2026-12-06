@@ -218,3 +218,7 @@ CI/배포의 설치 한 단계만 scripts/install-ci.mjs로 확장했다. Linux 
 ## DEV-10R-A 로컬 수집 전송
 
 DEV-10R-A는 Windows E 로컬 DNS pin·피어·TLS의 요청 전 검증을 완료했다. 판정은 **ALTERNATIVE_READY**, 전체 서비스는 **CODE_READY / OPERATIONS_PENDING**이다. Workers egress 미입증·active 0·운영 OFF·원격 0004를 유지한다. [결과](DEV10R_A_COMPLETION.md)
+
+## DEV-R01 화면·Foundation·천문 콘텐츠 계약
+
+DEV-R00 및 디자인 v1/v2를 바탕으로 68개 화면의 경로·API·상태를 추적하고, 천문 콘텐츠 12종의 DTO와 검증·권리 판정 계약을 추가했다. 계약 테스트는 합성 자료를 사용한다. Foundation 적용 후보는 고정했으며 코드 이식은 대상 앱 권리 확인 대기다. 기존 운영 차단과 DEV-R02 별도 승인 조건을 유지한다. [DEV-R01 결과 및 검증 근거](docs/dev-r01/completion.md)
