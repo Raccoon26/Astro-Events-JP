@@ -172,7 +172,11 @@ export async function isolatedIntegration(options = {}) {
               const receipt = headers.get('x-astro-isolated-usage');
               if (receipt) actual = JSON.parse(receipt);
               headers.delete('x-astro-isolated-usage');
-              return new Response(reply.body, {
+              // The isolated worker bounds list and media responses. Read the
+              // bytes while the original Miniflare reply owns its stream.
+              const body =
+                reply.body === null ? null : await reply.arrayBuffer();
+              return new Response(body, {
                 status: reply.status,
                 headers,
               });

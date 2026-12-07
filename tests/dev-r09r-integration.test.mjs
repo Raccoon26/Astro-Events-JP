@@ -119,6 +119,28 @@ it('freezes ordinary reservations when measured work exceeds its bound and retai
     .run();
 });
 
+it('returns detached member response bytes after the workerd operation has settled', async () => {
+  const response = await fixture.memberFetch(
+    'http://localhost/v1/session/firebase',
+    {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ idToken: 'synthetic-r09r-owner-login' }),
+    },
+  );
+  expect(response.status).toBe(201);
+  expect(response.headers.has('x-astro-isolated-usage')).toBe(false);
+  // The time and a separate invocation allow the source reply to be released.
+  await new Promise((resolve) => setImmediate(resolve));
+  expect((await fixture.memberFetch('http://localhost/v1/ready')).status).toBe(
+    200,
+  );
+  expect(await response.json()).toMatchObject({
+    id: expect.any(String),
+    access: expect.any(String),
+  });
+});
+
 it('drains coordinated event writes before sealing one event, studio, member and R2 generation', async () => {
   const member = fixture.membership.db;
   await member.batch([
