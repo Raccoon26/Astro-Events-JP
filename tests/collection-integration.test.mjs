@@ -13,7 +13,7 @@ import {
   usage,
 } from './collection-fixtures';
 
-let mf, db, api;
+let mf, db, api, registryApi;
 beforeAll(async () => {
   const bundle = await build({
     entryPoints: ['src/collection/index.ts'],
@@ -24,6 +24,16 @@ beforeAll(async () => {
   });
   api = await import(
     `data:text/javascript;base64,${Buffer.from(bundle.outputFiles[0].text).toString('base64')}`
+  );
+  const compiled = await build({
+    entryPoints: ['src/registry-api.ts'],
+    bundle: true,
+    write: false,
+    format: 'esm',
+    platform: 'node',
+  });
+  registryApi = await import(
+    `data:text/javascript;base64,${Buffer.from(compiled.outputFiles[0].text).toString('base64')}`
   );
   mf = new Miniflare(
     convertV4MiniflareOptions({
@@ -38,12 +48,13 @@ beforeAll(async () => {
   db = await mf.getD1Database('DB');
   for (const file of readdirSync('migrations')
     .filter((f) => f.endsWith('.sql'))
-    .sort())
-    for (const sql of readFileSync(`migrations/${file}`, 'utf8')
+    .sort()) {
+    const statements = readFileSync(`migrations/${file}`, 'utf8')
       .split(';')
       .map((s) => s.trim())
-      .filter(Boolean))
-      await db.prepare(sql).run();
+      .filter(Boolean);
+    await db.batch(statements.map((sql) => db.prepare(sql)));
+  }
   await db
     .prepare(
       "INSERT INTO deployment_identity VALUES(1,'staging','astro-events-jp-staging',2,'2026-11-12')",
@@ -54,7 +65,7 @@ afterAll(async () => {
   await mf?.dispose();
 });
 beforeEach(async () => {
-  for (const table of [
+  const tables = [
     'source_approvals',
     'source_policy_reviews',
     'candidate_images',
@@ -71,8 +82,8 @@ beforeEach(async () => {
     'sources',
     'collection_cursors',
     'collection_host_gates',
-  ])
-    await db.prepare(`DELETE FROM ${table}`).run();
+  ];
+  await db.batch(tables.map((table) => db.prepare(`DELETE FROM ${table}`)));
 });
 async function setup(body = htmlFixture) {
   let now = Date.parse(NOW);
@@ -98,16 +109,6 @@ async function setup(body = htmlFixture) {
   );
   const source = sourceFixture();
   // Register through the DEV02 registry, then record explicit synthetic approval.
-  const compiled = await build({
-    entryPoints: ['src/registry-api.ts'],
-    bundle: true,
-    write: false,
-    format: 'esm',
-    platform: 'node',
-  });
-  const registryApi = await import(
-    `data:text/javascript;base64,${Buffer.from(compiled.outputFiles[0].text).toString('base64')}`
-  );
   await new registryApi.D1SourceRegistry(db).register({
     ...source,
     state: 'review',

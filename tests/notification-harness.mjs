@@ -32,12 +32,13 @@ export async function notificationHarness(script) {
   const db = await mf.getD1Database('DB');
   for (const file of readdirSync('migrations')
     .filter((f) => f.endsWith('.sql'))
-    .sort())
-    for (const sql of readFileSync('migrations/' + file, 'utf8')
+    .sort()) {
+    const statements = readFileSync('migrations/' + file, 'utf8')
       .split(';')
       .map((s) => s.trim())
-      .filter(Boolean))
-      await db.prepare(sql).run();
+      .filter(Boolean);
+    await db.batch(statements.map((sql) => db.prepare(sql)));
+  }
   await db
     .prepare(
       "INSERT INTO deployment_identity VALUES(1,'staging','astro-events-jp-staging',2,?)",
@@ -94,34 +95,32 @@ export async function notificationHarness(script) {
     const f = await verificationFixture(overrides),
       c = f.ctx.candidate;
     await new api.D1SourceRegistry(db).register(f.ctx.source);
-    await db
-      .prepare('INSERT INTO source_approvals VALUES(?,?,?)')
-      .bind(f.ctx.source.id, JSON.stringify(f.ctx.approval), NOW)
-      .run();
-    await db
-      .prepare(
-        'INSERT INTO event_candidates(candidate_id,source_id,official_url,fingerprint,payload,first_seen_at,last_seen_at) VALUES(?,?,?,?,?,?,?)',
-      )
-      .bind(
-        c.id,
-        c.sourceId,
-        c.officialUrl,
-        c.fingerprint,
-        JSON.stringify(c),
-        NOW,
-        NOW,
-      )
-      .run();
-    await db
-      .prepare('INSERT INTO candidate_versions VALUES(?,?,?,?)')
-      .bind(c.id, c.fingerprint, JSON.stringify(c), NOW)
-      .run();
-    await db
-      .prepare(
-        'INSERT INTO collection_documents(source_id,url,digest,succeeded_at,changed_at,complete) VALUES(?,?,?,?,?,1)',
-      )
-      .bind(c.sourceId, c.originalUrl, 'a'.repeat(64), NOW, NOW)
-      .run();
+    await db.batch([
+      db
+        .prepare('INSERT INTO source_approvals VALUES(?,?,?)')
+        .bind(f.ctx.source.id, JSON.stringify(f.ctx.approval), NOW),
+      db
+        .prepare(
+          'INSERT INTO event_candidates(candidate_id,source_id,official_url,fingerprint,payload,first_seen_at,last_seen_at) VALUES(?,?,?,?,?,?,?)',
+        )
+        .bind(
+          c.id,
+          c.sourceId,
+          c.officialUrl,
+          c.fingerprint,
+          JSON.stringify(c),
+          NOW,
+          NOW,
+        ),
+      db
+        .prepare('INSERT INTO candidate_versions VALUES(?,?,?,?)')
+        .bind(c.id, c.fingerprint, JSON.stringify(c), NOW),
+      db
+        .prepare(
+          'INSERT INTO collection_documents(source_id,url,digest,succeeded_at,changed_at,complete) VALUES(?,?,?,?,?,1)',
+        )
+        .bind(c.sourceId, c.originalUrl, 'a'.repeat(64), NOW, NOW),
+    ]);
     const verifier = new api.VerificationStore(db, {
         enabled: true,
         localOnly: true,

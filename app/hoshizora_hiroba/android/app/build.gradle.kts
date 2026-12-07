@@ -33,7 +33,9 @@ android {
         release {
             // TODO: Add your own signing config for the release build.
             // Signing with the debug keys for now, so `flutter run --release` works.
-            signingConfig = signingConfigs.getByName("debug")
+            if (providers.gradleProperty("hirobaUnsigned").orNull != "true") {
+                signingConfig = signingConfigs.getByName("debug")
+            }
         }
     }
 }

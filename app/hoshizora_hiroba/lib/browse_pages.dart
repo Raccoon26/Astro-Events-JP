@@ -10,6 +10,7 @@ import 'membership/client.dart';
 import 'membership/profile.dart';
 import 'membership/widgets.dart';
 import 'models.dart';
+import 'placements.dart';
 import 'visuals.dart';
 
 class EventsPage extends ConsumerStatefulWidget {
@@ -98,6 +99,11 @@ class _EventsPageState extends ConsumerState<EventsPage> with RestorationMixin {
   Widget build(BuildContext context) {
     final signature =
         '${_area.value}:${_category.value}:${_facility.value}:${_date.value}';
+    final placements = (
+      surface: 'events',
+      category: _category.value == 'vtuber' ? 'vtuber' : 'event',
+      prefecture: _area.value == 0 ? null : _area.value,
+    );
     return Column(
       children: [
         Padding(
@@ -179,6 +185,12 @@ class _EventsPageState extends ConsumerState<EventsPage> with RestorationMixin {
           child: ReaderList<EventEntry>(
             key: ValueKey(signature),
             scrollKey: 'events-$signature',
+            header: Column(
+              children: [
+                PlacementSlot(placements, PlacementPosition.notice),
+                PlacementSlot(placements, PlacementPosition.top),
+              ],
+            ),
             idOf: (e) => e.key,
             itemBuilder: (_, e) => EventCard(e),
             load: (cursor) => ref
@@ -191,6 +203,10 @@ class _EventsPageState extends ConsumerState<EventsPage> with RestorationMixin {
                   cursor: cursor,
                 ),
           ),
+        ),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 14),
+          child: PlacementSlot(placements, PlacementPosition.bottom),
         ),
       ],
     );
