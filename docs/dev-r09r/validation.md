@@ -6,18 +6,21 @@
 
 ## 실제 실행 명령
 
-| 검증                      | 명령 또는 경계                                                                                                                |
-| ------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
-| 전체 백엔드               | `npm run check`                                                                                                               |
-| 채널과 복구 집중 시험     | `node_modules/.bin/vitest.cmd run tests/dev-r09-integration.test.mjs tests/dev-r09r-integration.test.mjs --maxWorkers=1`      |
-| 쿼리 같은 조건 비교       | `node app/r09-local/benchmark.mjs --r09-baseline`                                                                             |
-| 장시간 혼합 부하          | `node app/r09-local/soak.mjs`                                                                                                 |
-| 러너 시작과 시나리오 점검 | `node app/r09-local/soak.mjs --smoke`                                                                                         |
-| 앱                        | 기존 Flutter 버전과 잠금을 사용한 format, analyze, `flutter test --no-pub --flavor preview`, 별도 R08 루프백, Chrome WebAuthn |
-| 빌드 및 합성 자산 격리    | PR #50의 Flutter/Android Windows 및 macOS unsigned iOS 워크플로                                                               |
-| 외부 운영                 | R10의 통제 승인 계획으로 이월                                                                                                 |
+| 검증                        | 명령 또는 경계                                                                                                                |
+| --------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| 전체 백엔드                 | `npm run check`                                                                                                               |
+| 채널과 복구 집중 시험       | `node_modules/.bin/vitest.cmd run tests/dev-r09-integration.test.mjs tests/dev-r09r-integration.test.mjs --maxWorkers=1`      |
+| 쿼리 같은 조건 비교         | `node app/r09-local/benchmark.mjs --r09-baseline`                                                                             |
+| 장시간 혼합 부하            | `node app/r09-local/soak.mjs`                                                                                                 |
+| 러너 시작과 시나리오 점검   | `node app/r09-local/soak.mjs --smoke`                                                                                         |
+| 예산 고갈 후 복구 집중 시험 | node app/r09-local/soak.mjs --recovery-probe                                                                                  |
+| 앱                          | 기존 Flutter 버전과 잠금을 사용한 format, analyze, `flutter test --no-pub --flavor preview`, 별도 R08 루프백, Chrome WebAuthn |
+| 빌드 및 합성 자산 격리      | PR #50의 Flutter/Android Windows 및 macOS unsigned iOS 워크플로                                                               |
+| 외부 운영                   | R10의 통제 승인 계획으로 이월                                                                                                 |
 
 장시간 러너는 같은 합성 fixture를 최대 60분 이상 정상 부하와 15분 이상 피크 부하로 사용하고, 이어서 uncertain 전송의 재시도 차단을 확인한다. 각 단계는 벽시계로 분리한다. 수락된 200·304와 예산 제한·경합·HTTP 오류를 별도 집계한다. stderr와 보고서는 프로젝트 보고서 디렉터리에 둔다. 프로세스 관측은 Node와 workerd의 실제 Windows CPU 누적, 메모리 및 핸들을 관측한다. 공식 Workers CPU의 증거는 얻지 않는다.
+
+첫 장시간 실행에서는 60분 뒤 시험 회원의 세션이 만료됐고 피크 뒤 신규 작업이 제한되어 마지막 장애 주입에 도달하지 못했다. 현재 실행기는 세션을 45분에 갱신하고 피크 전에 uncertain 기록을 만든다. 복구 집중 시험은 일반 조회 503→200, 보호 예약 성공, 원래 전송 ID의 같은 날짜 중복과 다음 날짜 충돌을 확인했다. 합성 UTC 날짜를 넘겨 재개했으며 제공자 계정의 실제 초기화는 별도다.
 
 ## 누적 검증 경계
 

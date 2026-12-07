@@ -10,8 +10,10 @@ import { isolatedIntegration } from './runtime.mjs';
 const { root, localDriveVerified } = preflight();
 if (!localDriveVerified)
   throw Error('Run only on the existing external-drive checkout');
-const smoke = process.argv.includes('--smoke');
-if (process.argv.slice(2).some((x) => x !== '--smoke'))
+const mode = process.argv[2];
+const recoveryProbe = mode === '--recovery-probe';
+const smoke = mode === '--smoke' || recoveryProbe;
+if ((mode && !smoke) || process.argv.length > 3)
   throw Error('Unsupported soak option');
 const directory = mkdtempSync(path.join(root, 'reports', 'dev-r09r-soak-'));
 const out = (name, value) =>
@@ -36,7 +38,7 @@ const fixture = await isolatedIntegration({
 console.log(directory);
 out('environment', {
   pid: process.pid,
-  mode: smoke ? 'smoke' : 'full',
+  mode: recoveryProbe ? 'recovery-probe' : smoke ? 'smoke' : 'full',
   scope: 'detached loopback',
   started: new Date().toISOString(),
 });
@@ -197,6 +199,14 @@ try {
     ],
     ['upload', upload],
   ];
+  const faultId = 'soak-injected-fault';
+  const injected = await fixture
+    .runDelivery(faultId, () => {
+      throw Error('Controlled transient sink fault');
+    })
+    .catch((error) => error.message);
+  if (injected !== 'Controlled transient sink fault')
+    throw Error('Fault fixture unavailable');
   let seq = 0;
   for (const phase of [
     {
@@ -232,18 +242,52 @@ try {
       cpu = process.cpuUsage();
     let nextCheckpoint = started + 60_000;
     if (phase.name === 'recovery') {
-      const failed = await fixture
-        .runDelivery('soak-injected-fault', () => {
-          throw Error('Controlled transient sink fault');
-        })
-        .catch((error) => error.message);
-      if (failed !== 'Controlled transient sink fault')
-        throw Error('Fault was not isolated');
-      const replay = await fixture.runDelivery('soak-injected-fault', () => {
-        throw Error('Repeated uncertain operation');
-      });
+      if (recoveryProbe) {
+        const held = await fixture.budget.reserve(
+          'probe.exhaust-discretionary',
+          'protection',
+          { d1Reads: 2_500_000 },
+        );
+        if (held.state !== 'reserved')
+          throw Error('Cannot establish controlled budget pressure');
+      }
+      const tryReplay = () =>
+        fixture.runDelivery(faultId, () => {
+          throw Error('Repeated uncertain operation');
+        });
+      const replay = await tryReplay();
       if (replay.state !== 'duplicate')
         throw Error('Uncertain delivery replayed');
+      const protectedWork = await fixture.budget.reserve(
+        'probe.protection-headroom',
+        'protection',
+        { d1Reads: 1 },
+      );
+      const status = () =>
+        fixture
+          .read(new Request('https://synthetic.invalid/v1/content/r07-news'))
+          .then((reply) => reply.status);
+      const before = await status();
+      if (
+        recoveryProbe &&
+        (before !== 503 || protectedWork.state !== 'reserved')
+      )
+        throw Error('Unverified account protection boundary');
+      const nextUtcDay = new Date(fixture.studio.clock());
+      nextUtcDay.setUTCHours(24, 0, 0, 0);
+      fixture.studio.advance(nextUtcDay.getTime());
+      const after = await status();
+      const nextReplay = await tryReplay();
+      if (after !== 200 || nextReplay.state !== 'conflict')
+        throw Error('Failed to recover at synthetic budget rollover');
+      result.recovery = {
+        sameDayReplay: replay.state,
+        nextDayReplay: nextReplay.state,
+        protection: protectedWork.state,
+        before,
+        after,
+        clock: 'synthetic UTC rollover',
+      };
     }
     while (performance.now() - started < phase.durationMs) {
       const pollStarted = performance.now();
@@ -353,6 +397,7 @@ try {
     out('result', {
       mode: 'local synthetic integration, no external operations',
       smoke,
+      recoveryProbe,
       samples,
       receipts: (
         await fixture.studio.db
@@ -365,7 +410,7 @@ try {
           .all()
       ).results,
       notes:
-        'D1 accounting includes metered local bindings and the isolated member worker. R2 counters cover member requests. Elapsed and Node CPU are not Cloudflare telemetry.',
+        'D1 accounting includes metered local bindings and the isolated member worker. R2 counters cover member requests. Elapsed and Node CPU are not Cloudflare telemetry. A controlled UTC rollover tests recovery without waiting for a real provider quota reset.',
     });
     console.log(JSON.stringify(samples.at(-1)));
   }
