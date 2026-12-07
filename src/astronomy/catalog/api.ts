@@ -143,8 +143,13 @@ export async function astronomyRead(
   try {
     if (match?.[2]) {
       const id = match[2];
-      const { state, content: detail } = await catalog.detailResult(id);
-      if (state === 'unavailable') return reply({ error: 'unavailable' }, 503);
+      const result = await catalog.detailResult(id);
+      const detail = result.content;
+      if (result.state === 'unavailable') {
+        const failure = reply({ error: 'unavailable' }, 503);
+        failure.headers.set('X-Astro-Catalog-Reason', result.reason);
+        return failure;
+      }
       if (
         !detail ||
         (match[1] === 'objects' && detail.kind !== 'celestial-object')

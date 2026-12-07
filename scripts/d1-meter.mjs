@@ -1,5 +1,5 @@
 // Provider-returned LOCAL D1 row counters; elapsed time is never CPU time.
-export function meterD1(database) {
+export function meterD1(database, guard = () => {}) {
   const usage = { rowsRead: 0, rowsWritten: 0, queries: 0, sizeBytes: null };
   const record = (result) => {
     usage.queries++;
@@ -16,9 +16,11 @@ export function meterD1(database) {
         return wrap(statement.bind(...values));
       },
       async all() {
+        guard();
         return record(await statement.all());
       },
       async run() {
+        guard();
         return record(await statement.run());
       },
       async first(column) {
@@ -32,6 +34,7 @@ export function meterD1(database) {
     db: {
       prepare: (sql) => wrap(database.prepare(sql)),
       async batch(statements) {
+        guard();
         const results = await database.batch(statements.map((s) => s.raw));
         for (const r of results) record(r);
         return results;

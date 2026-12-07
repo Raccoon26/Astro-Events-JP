@@ -1,10 +1,34 @@
-import { isolatedStudio } from './miniflare.mjs';
+import { randomUUID } from 'node:crypto';
+import { isolatedIntegration } from '../r09-local/runtime.mjs';
 
 const mode = process.argv[2] ?? 'samples';
 if (!['samples', 'lookup', 'demo', 'session'].includes(mode))
   throw Error('Expected samples, lookup, demo, or session');
-const workspace = await isolatedStudio();
-const { studio, delivery, advance, simulator, clock, call } = workspace;
+const workspace = await isolatedIntegration({ all: true });
+const { advance, simulator, clock } = workspace.studio;
+const account = async (operation) => {
+  const result = await workspace.runDelivery(
+    'workbench.' + randomUUID(),
+    operation,
+  );
+  if (result.state !== 'completed')
+    throw Error('Workshop account admission ' + result.state);
+  return result.value;
+};
+const call = (...args) => account(() => workspace.studio.call(...args));
+const operations = workspace.studio.studio;
+const studio = {
+  prepare: (...args) => account(() => operations.prepare(...args)),
+  approve: (...args) => account(() => operations.approve(...args)),
+  preview: (...args) => account(() => operations.preview(...args)),
+};
+const queue = workspace.studio.delivery;
+const delivery = {
+  preferences: (...args) => account(() => queue.preferences(...args)),
+  schedule: (...args) => account(() => queue.schedule(...args)),
+  assemble: (...args) => account(() => queue.assemble(...args)),
+  dispatch: (...args) => account(() => queue.dispatch(...args)),
+};
 const kinds = [
   'news',
   'research',
@@ -133,5 +157,5 @@ try {
   console.error(error instanceof Error ? error.message : 'R07 fixture failed');
   process.exitCode = 1;
 } finally {
-  await workspace.runtime.dispose();
+  await workspace.close();
 }

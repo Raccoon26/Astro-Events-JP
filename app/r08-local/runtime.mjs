@@ -24,6 +24,8 @@ export async function isolatedAdmin({
   allowAppeals = false,
   allowCreative = false,
   accountMeter = false,
+  memberDecoder,
+  meterEffectGate,
 } = {}) {
   preflight();
   if (!Number.isSafeInteger(port) || port < 1024 || port > 65535)
@@ -48,6 +50,8 @@ export async function isolatedAdmin({
     let admin;
     membership = await membershipFixture({
       identity,
+      decoder: memberDecoder,
+      meterEffectGate,
       allowAppeals,
       accountMeter,
       operationGate: async (request) => {

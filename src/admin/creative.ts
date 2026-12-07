@@ -1,11 +1,23 @@
 import { bytes, hash, json, reject } from '../membership/http';
 import { jpegDimensions } from '../membership/photo-format';
-import { type Actor, audit } from './access';
+import { type Actor, audit, sql } from './access';
 
 export type CreativeOptions = {
   bucket: R2Bucket;
   decode: (request: Request) => Promise<Response>;
 };
+
+export async function creativeStatus(request: Request, db: D1Database) {
+  const campaign = new URL(request.url).searchParams.get('campaign');
+  if (!campaign || !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,79}$/.test(campaign))
+    return reject(400, 'creative_campaign');
+  const { results } = await sql(
+    db,
+    "SELECT id,width,height,bytes,created,'quarantine' AS state FROM r08_creative WHERE campaign=? ORDER BY created DESC,id LIMIT 12",
+    campaign,
+  ).all();
+  return json({ items: results });
+}
 
 export async function quarantineCreative(
   request: Request,

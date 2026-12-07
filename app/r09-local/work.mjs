@@ -24,6 +24,7 @@ export const workCosts = {
     r2A: 4,
     r2B: 2,
   },
+  mediaSweep: { workerRequests: 1, d1Reads: 2000, d1Writes: 500 },
   delivery: { workerRequests: 1, d1Reads: 2000, d1Writes: 40, d1Bytes: 24576 },
   admin: { workerRequests: 1, d1Reads: 2000, d1Writes: 150, d1Bytes: 65536 },
   ads: { workerRequests: 1, d1Reads: 400, d1Writes: 80 },
@@ -91,7 +92,10 @@ export function routeAccount(request, surface) {
     return ['member', read ? workCosts.read : workCosts.member];
   }
   if (path === '/v1/admin/ads/creative')
-    return ['ads', { ...workCosts.ads, r2A: 2, r2Bytes: 90_000 }];
+    return [
+      'ads',
+      read ? workCosts.read : { ...workCosts.ads, r2A: 2, r2Bytes: 90_000 },
+    ];
   if (
     path.startsWith('/v1/placements') ||
     path === '/v1/admin/ads' ||

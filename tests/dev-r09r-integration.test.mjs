@@ -508,6 +508,27 @@ it('quarantines only valid JPEGs from recently authenticated staff without publi
   const creative = await saved.json();
   expect(creative).toEqual({ id: expect.any(String), state: 'quarantine' });
   expect(await (await post(body, true)).json()).toEqual(creative);
+  const status = (authenticated) =>
+    fixture.fetch(
+      new Request(
+        fixture.origin + '/v1/admin/ads/creative?campaign=fixture-creative',
+        authenticated
+          ? { headers: { cookie: 'astro_r08_staff=' + session } }
+          : undefined,
+      ),
+    );
+  expect((await status(false)).status).toBe(401);
+  const quarantined = await (await status(true)).json();
+  expect(quarantined.items).toHaveLength(1);
+  expect(Object.keys(quarantined.items[0]).sort()).toEqual([
+    'bytes',
+    'created',
+    'height',
+    'id',
+    'state',
+    'width',
+  ]);
+  expect(quarantined.items[0].state).toBe('quarantine');
   expect(
     (await fixture.membership.bucket.list({ prefix: 'creative/' })).objects,
   ).toHaveLength(1);
@@ -593,9 +614,7 @@ it('retains a queued ad receipt on budget denial and settles the eventual flush 
         )
         .first('writes'),
     ).toBeGreaterThan(0);
-    expect(await isolated.placements.flush()).toMatchObject({
-      state: 'completed',
-    });
+    expect(await isolated.placements.flush()).toEqual({ state: 'idle' });
     expect(await impression()).toBe(1);
   } finally {
     await isolated.close();

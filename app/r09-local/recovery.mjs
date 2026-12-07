@@ -49,6 +49,7 @@ const studioTables = [
   'r09_budget_period',
   'r09_reservation',
   'r09_receipt',
+  'r09_suppressed_effect',
 ];
 const memberTables = [
   'members',
@@ -96,11 +97,11 @@ async function emptyAuth(fixture) {
 /** Called with a stopped, isolated fixture. No filesystem or remote binding discovery. */
 export async function snapshot(fixture, at) {
   return fixture.checkpoint
-    ? fixture.checkpoint((report) => capture(fixture, at, report))
+    ? fixture.checkpoint((report, seal) => capture(fixture, at, report, seal))
     : capture(fixture, at);
 }
 
-async function capture(fixture, at, report = () => {}) {
+async function capture(fixture, at, report = () => {}, seal) {
   if (!Number.isSafeInteger(at)) throw Error('Invalid snapshot clock');
   let rowBudget = maxRows,
     byteBudget = maxBytes;
@@ -126,7 +127,11 @@ async function capture(fixture, at, report = () => {}) {
       consume(Buffer.byteLength(JSON.stringify(rows)));
       data[table] = rows;
     }
-    databases.push({ schema: await describe(db), data });
+    databases.push({
+      schema: await describe(db),
+      ...(seal ? { generation: seal.generation } : {}),
+      data,
+    });
     d1Reads += usage.rowsRead;
     d1Writes += usage.rowsWritten;
   }
@@ -145,6 +150,7 @@ async function capture(fixture, at, report = () => {}) {
     if (content.length !== size) throw Error('Fixture changed while stopped');
     objects.push({
       key,
+      ...(seal ? { generation: seal.generation } : {}),
       sha256: hash(content),
       bytes: content.toString('base64'),
       metadata: {
@@ -153,7 +159,13 @@ async function capture(fixture, at, report = () => {}) {
       },
     });
   }
-  const body = JSON.stringify({ version: 1, at, databases, objects });
+  const body = JSON.stringify({
+    version: 1,
+    at,
+    ...(seal ? { seal } : {}),
+    databases,
+    objects,
+  });
   if (Buffer.byteLength(body) > maxBytes)
     throw Error('Fixture snapshot byte ceiling');
   report({ workerRequests: 1, d1Reads, d1Writes, r2A: 1, r2B: objects.length });
@@ -275,6 +287,17 @@ export async function restore(
   )
     throw Error('Invalid fixture manifest');
   if (
+    manifest.seal &&
+    (typeof manifest.seal.authority !== 'string' ||
+      !/^[a-f0-9-]{36}$/u.test(manifest.seal.authority) ||
+      !Number.isSafeInteger(manifest.seal.generation) ||
+      manifest.seal.generation < 2 ||
+      [...manifest.databases, ...manifest.objects].some(
+        (part) => part?.generation !== manifest.seal.generation,
+      ))
+  )
+    throw Error('Fixture snapshot generation mismatch');
+  if (
     manifest.databases.length === 3 &&
     !Number.isSafeInteger(minimumProtectionAt)
   )
@@ -296,7 +319,10 @@ export async function restore(
     const cost = {
       workerRequests: 1,
       d1Reads: 125_000,
-      d1Writes: 4_000 + 16 * archiveRows(manifest),
+      d1Writes:
+        4_000 +
+        16 * archiveRows(manifest) +
+        2 * protectionClaims.effects.length,
       d1Bytes: Buffer.byteLength(body),
       r2A: manifest.objects.length,
       r2Bytes: manifest.objects.reduce(
@@ -304,8 +330,16 @@ export async function restore(
         0,
       ),
     };
-    return coordinator.recoveryAdmission(cost, () =>
-      restoreDetached(newFixture, manifest, privacy, protectionClaims, signal),
+    return coordinator.recoveryAdmission(cost, (report, guard) =>
+      restoreDetached(
+        newFixture,
+        manifest,
+        privacy,
+        protectionClaims,
+        signal,
+        report,
+        guard,
+      ),
     );
   }
   return restoreDetached(
@@ -332,11 +366,21 @@ async function restoreDetached(
   privacy,
   protectionClaims,
   signal,
+  report = () => {},
+  guard = () => {},
 ) {
   const staged = await newFixture();
   try {
     signal?.throwIfAborted();
-    const targets = stores(staged);
+    const meters = stores(staged).map(([db]) => meterD1(db, guard));
+    const target = {
+      studio: { db: meters[0].db },
+      membership: { ...staged.membership, db: meters[1].db },
+      ...(staged.events
+        ? { events: { ...staged.events, db: meters[2].db } }
+        : {}),
+    };
+    const targets = stores(target);
     if (targets.length !== manifest.databases.length)
       throw Error('Fixture schema mismatch');
     for (const [index, [db, tables]] of targets.entries()) {
@@ -349,7 +393,7 @@ async function restoreDetached(
         throw Error('Fixture schema mismatch');
     }
     archiveRows(manifest);
-    await emptyAuth(staged);
+    await emptyAuth(target);
     for (const [index, [db, tables]] of targets.entries()) {
       signal?.throwIfAborted();
       await apply(db, tables, manifest.databases[index].data, index);
@@ -357,7 +401,7 @@ async function restoreDetached(
       if ((await db.prepare('PRAGMA foreign_key_check').all()).results.length)
         throw Error('Fixture foreign key check failed');
     }
-    if (protectionClaims) await applyProtection(staged, protectionClaims);
+    if (protectionClaims) await applyProtection(target, protectionClaims);
     const keys = new Set();
     const expected = new Set(
       manifest.databases[1].data.photos
@@ -375,6 +419,8 @@ async function restoreDetached(
       ]),
     );
     for (const key of creatives.keys()) expected.add(key);
+    let r2A = 0;
+    let r2Bytes = 0;
     for (const { key, bytes, sha256, metadata } of manifest.objects) {
       signal?.throwIfAborted();
       if ((!photoKey.test(key) && !creativeKey.test(key)) || keys.has(key))
@@ -389,12 +435,14 @@ async function restoreDetached(
         if (creatives.get(key) !== sha256)
           throw Error('Fixture creative digest mismatch');
       } else {
-        const photo = await staged.membership.db
+        const photo = await target.membership.db
           .prepare('SELECT state FROM photos WHERE id=?')
           .bind(key.split('/')[1])
           .first();
         if (!photo || photo.state === 'discard') continue;
       }
+      guard();
+      r2A++;
       if (
         metadata &&
         (metadata.cacheControl !== 'private, no-store' ||
@@ -410,9 +458,20 @@ async function restoreDetached(
         }))
       )
         throw Error('Fixture object restore failed');
+      r2Bytes += content.byteLength;
     }
     if (expected.size) throw Error('Fixture photo object missing');
     signal?.throwIfAborted();
+    report({
+      workerRequests: 1,
+      d1Reads: meters.reduce((total, meter) => total + meter.usage.rowsRead, 0),
+      d1Writes: meters.reduce(
+        (total, meter) => total + meter.usage.rowsWritten,
+        0,
+      ),
+      r2A,
+      r2Bytes,
+    });
     return staged;
   } catch (error) {
     await staged.close();

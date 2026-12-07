@@ -1,3 +1,7 @@
+# DEV-R09R2 통합 검증
+
+관리자 보호 작업과 기존 독립 실행기의 공통 예약, 다중 실행기 정지 장벽 및 분리 복구를 보강했다. 실제 운영 전환은 보류다. PR #50의 정확한 HEAD의 품질 검사와 장시간 검증을 별도로 확인한다. [통합과 재개](docs/dev-r09r2/README.md) · [경로 감사](docs/dev-r09r2/audit.md) · [비용](docs/dev-r09r2/cost.md)
+
 # DEV-R09R 통합 후속 검증
 
 공통 예산, 검증된 행사 경로, 상세 조건부 GET과 합성 복구를 확장했다. 전체 정산 범위, 용량 상한 초과 복구, 장시간 장애 복구 증거를 확인할 때까지 PR #50은 초안이다. 원격 운영 전환은 보류다. [통합 결과](docs/dev-r09r/README.md) · [비용](docs/dev-r09r/cost.md) · [검증 절차](docs/dev-r09r/validation.md)

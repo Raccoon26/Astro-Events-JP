@@ -1,7 +1,10 @@
+import { meterD1 } from '../../scripts/d1-meter.mjs';
 import { deletionJournal, verifyJournal } from './privacy.mjs';
 
 const max = 15_000;
 const photoId = /^[a-f0-9-]{36}$/u;
+const effectId = /^[a-zA-Z0-9._-]{1,100}$/u;
+const effectLanes = ['event', 'science', 'weekend'];
 const encoder = new TextEncoder();
 const rows = async (db, query) => {
   const result = (
@@ -16,9 +19,12 @@ const rows = async (db, query) => {
 
 /** Uses a separately held signing key and binds the journal to the chosen archive. */
 export async function sealProtection(fixture, archiveHash, at, privateKey) {
-  const capture = async () => {
-    const member = fixture.membership.db,
-      studio = fixture.studio.db;
+  const capture = async (report = () => {}) => {
+    const membership = meterD1(fixture.membership.db);
+    const editorial = meterD1(fixture.studio.db);
+    const event = fixture.events && meterD1(fixture.events.db);
+    const member = membership.db;
+    const studio = editorial.db;
     const [privacy, pairs, posts, comments, heads, photos] = await Promise.all([
       deletionJournal(member, at),
       rows(member, 'SELECT member,target FROM blocks ORDER BY member,target'),
@@ -30,6 +36,25 @@ export async function sealProtection(fixture, archiveHash, at, privateKey) {
       ),
       rows(member, "SELECT id FROM photos WHERE state='ready' ORDER BY id"),
     ]);
+    const effects = event
+      ? (
+          await Promise.all([
+            rows(
+              studio,
+              "SELECT 'science' AS lane,id FROM r07_outbox WHERE state IN ('sending','sent','uncertain') ORDER BY id",
+            ),
+            rows(
+              event.db,
+              "SELECT 'event' AS lane,delivery_id AS id FROM notification_deliveries WHERE state IN ('sending','sent','uncertain') ORDER BY id",
+            ),
+            rows(
+              event.db,
+              "SELECT 'weekend' AS lane,part_id AS id FROM weekend_outbox WHERE state IN ('sending','sent','uncertain') ORDER BY id",
+            ),
+          ])
+        ).flat()
+      : [];
+    if (effects.length > max) throw Error('Protection delivery ceiling');
     const body = JSON.stringify({
       version: 2,
       archiveHash,
@@ -40,6 +65,7 @@ export async function sealProtection(fixture, archiveHash, at, privateKey) {
       comments,
       heads,
       readyPhotos: photos.map(({ id }) => id),
+      effects,
     });
     if (Buffer.byteLength(body) > 3_000_000)
       throw Error('Protection journal byte ceiling');
@@ -48,6 +74,16 @@ export async function sealProtection(fixture, archiveHash, at, privateKey) {
       privateKey,
       encoder.encode(body),
     );
+    report({
+      workerRequests: 1,
+      d1Reads:
+        membership.usage.rowsRead +
+        editorial.usage.rowsRead +
+        (event?.usage.rowsRead ?? 0),
+      d1Writes: 0,
+      r2A: 0,
+      r2B: 0,
+    });
     return { body, signature: Buffer.from(signed).toString('base64') };
   };
   return fixture.checkpoint ? fixture.checkpoint(capture) : capture();
@@ -85,6 +121,14 @@ export async function openProtection(envelope, key, archiveHash, after) {
     claims.readyPhotos.length > max ||
     !claims.readyPhotos.every(
       (id) => typeof id === 'string' && photoId.test(id),
+    ) ||
+    !Array.isArray(claims.effects) ||
+    claims.effects.length > max ||
+    !claims.effects.every(
+      (entry) =>
+        effectLanes.includes(entry?.lane) &&
+        typeof entry.id === 'string' &&
+        effectId.test(entry.id),
     )
   )
     throw Error('Invalid protection journal rows');
@@ -120,10 +164,15 @@ export async function applyProtection(staged, claims) {
         .bind(JSON.stringify(list)),
     ),
   ]);
-  await studio
-    .prepare(`UPDATE r04_head SET state='withdrawn'
+  await studio.batch([
+    studio
+      .prepare(`UPDATE r04_head SET state='withdrawn'
     WHERE id IN (SELECT json_extract(value,'$.id') FROM json_each(?)
       WHERE json_extract(value,'$.state')='withdrawn')`)
-    .bind(JSON.stringify(claims.heads))
-    .run();
+      .bind(JSON.stringify(claims.heads)),
+    studio
+      .prepare(`INSERT OR IGNORE INTO r09_suppressed_effect(lane,id)
+      SELECT json_extract(value,'$.lane'),json_extract(value,'$.id') FROM json_each(?)`)
+      .bind(JSON.stringify(claims.effects)),
+  ]);
 }

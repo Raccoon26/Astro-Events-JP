@@ -41,6 +41,7 @@ type Lane =
   | 'admin'
   | 'ads'
   | 'backup'
+  | 'protection-check'
   | 'protection';
 type Bucket = {
   period: string;
@@ -82,6 +83,7 @@ export class IntegrationBudget {
         'admin',
         'ads',
         'backup',
+        'protection-check',
         'protection',
       ].includes(lane) ||
       Object.keys(input).some((metric) => !Object.hasOwn(ceilings, metric))
@@ -90,6 +92,15 @@ export class IntegrationBudget {
     const cost = totals((metric) => input[metric] ?? 0);
     if (!metrics.every((metric) => checked(cost[metric])))
       throw Error('Invalid integration cost');
+    if (
+      lane === 'protection-check' &&
+      metrics.some(
+        (metric) =>
+          cost[metric] >
+          (metric === 'workerRequests' ? 1 : metric === 'd1Reads' ? 8 : 0),
+      )
+    )
+      throw Error('Invalid protection preflight cost');
     if (
       includedCatalogRead &&
       (lane !== 'science' ||
@@ -144,12 +155,20 @@ export class IntegrationBudget {
         observation.reserved.workerCpuMs < 0
       )
         return { state: 'unavailable' } as const;
-      const critical = lane === 'protection' || lane === 'events';
-      const share = lane === 'protection' ? 1 : lane === 'events' ? 0.9 : 0.8;
+      const protective = lane === 'protection' || lane === 'protection-check';
+      const critical = protective || lane === 'events';
+      const share =
+        lane === 'protection'
+          ? 1
+          : lane === 'protection-check'
+            ? 0.95
+            : lane === 'events'
+              ? 0.9
+              : 0.8;
       const halted = await param(
         "SELECT id FROM r09_receipt WHERE outcome='overrun' LIMIT 1",
       ).first();
-      if (halted && lane !== 'protection')
+      if (halted && !protective)
         return { state: 'limited', metric: 'account-overrun' } as const;
       if (
         observation.account.workerCpuMs + observation.reserved.workerCpuMs >=
@@ -200,7 +219,7 @@ export class IntegrationBudget {
             SELECT 1 FROM json_each(?) p
             WHERE COALESCE((SELECT epoch FROM r09_budget_period s WHERE s.period=p.value),-1)
                 <> COALESCE(json_extract(?, '$."' || p.value || '"'),-1))
-          AND (?='protection' OR NOT EXISTS(SELECT 1 FROM r09_receipt WHERE outcome='overrun'))`,
+          AND (? IN ('protection','protection-check') OR NOT EXISTS(SELECT 1 FROM r09_receipt WHERE outcome='overrun'))`,
           id,
           day,
           lane,

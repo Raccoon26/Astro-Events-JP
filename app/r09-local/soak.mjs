@@ -5,6 +5,10 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { build } from 'esbuild';
 import jpeg from 'jpeg-js';
 import { preflight } from '../../scripts/path-policy.mjs';
+import { openStorageFence } from './fence.mjs';
+import { sealProtection } from './protection.mjs';
+import { restore, snapshot } from './recovery.mjs';
+import { isolatedRunner } from './runner.mjs';
 import { isolatedIntegration } from './runtime.mjs';
 
 const { root, localDriveVerified } = preflight();
@@ -22,9 +26,11 @@ const out = (name, value) =>
     JSON.stringify(value, null, 2),
   );
 const samples = [];
+const fence = openStorageFence(path.join(directory, 'fence.sqlite'));
 const fixture = await isolatedIntegration({
   all: true,
   events: true,
+  barrier: fence,
   identity: async () =>
     Response.json({
       issuer: 'https://securetoken.google.com/demo-hoshizora-r06',
@@ -35,11 +41,12 @@ const fixture = await isolatedIntegration({
       authenticatedAt: Date.now() - 100,
     }),
 });
+const runners = [];
 console.log(directory);
 out('environment', {
   pid: process.pid,
   mode: recoveryProbe ? 'recovery-probe' : smoke ? 'smoke' : 'full',
-  scope: 'detached loopback',
+  scope: 'detached loopback with two independent IPC runners',
   started: new Date().toISOString(),
 });
 try {
@@ -131,22 +138,37 @@ try {
       },
       body: image,
     });
+  if ((await upload(99881)).status !== 201)
+    throw Error('Initial private photo fixture unavailable');
   const studioDb = fixture.studio.db;
-  await studioDb
-    .prepare(
+  await studioDb.batch([
+    studioDb.prepare(
       "INSERT INTO r08_staff VALUES('soak-operator','Fixture','system','fixture-credential','fixture-public',0,1)",
-    )
-    .run();
-  let operatorSession;
+    ),
+    studioDb.prepare(
+      "INSERT INTO r08_staff VALUES('soak-rights','Fixture rights','rights','fixture-rights','fixture-public',0,1)",
+    ),
+  ]);
+  let operatorSession, rightsSession;
   const renewOperator = async () => {
     operatorSession = randomBytes(32).toString('hex');
+    rightsSession = randomBytes(32).toString('hex');
     const now = Date.now();
     await studioDb.batch([
-      studioDb.prepare("DELETE FROM r08_session WHERE actor='soak-operator'"),
+      studioDb.prepare(
+        "DELETE FROM r08_session WHERE actor IN ('soak-operator','soak-rights')",
+      ),
       studioDb
         .prepare("INSERT INTO r08_session VALUES(?,'soak-operator',?,?)")
         .bind(
           createHash('sha256').update(operatorSession).digest('hex'),
+          now,
+          now + 900_000,
+        ),
+      studioDb
+        .prepare("INSERT INTO r08_session VALUES(?,'soak-rights',?,?)")
+        .bind(
+          createHash('sha256').update(rightsSession).digest('hex'),
           now,
           now + 900_000,
         ),
@@ -189,6 +211,89 @@ try {
         ),
     ],
   ];
+  const staffPost = (area, auth, body) =>
+    fixture.fetch(
+      new Request(fixture.origin + '/v1/admin/' + area, {
+        method: 'POST',
+        headers: {
+          origin: fixture.origin,
+          'content-type': 'application/json',
+          cookie: 'astro_r08_staff=' + auth,
+        },
+        body: JSON.stringify(body),
+      }),
+    );
+  const rightsTarget = await studioDb
+    .prepare(
+      "SELECT h.id,h.revision,h.epoch,r.body FROM r04_head h JOIN r04_revision r ON r.id=h.id AND r.revision=h.revision WHERE h.id='r07-fact'",
+    )
+    .first();
+  const rightsSource = JSON.parse(rightsTarget.body).sources[0];
+  const checkpoints = [];
+  async function backup() {
+    const start = performance.now();
+    const at = fixture.studio.clock();
+    const archive = await snapshot(fixture, at);
+    const manifest = JSON.parse(archive.body);
+    if (
+      manifest.databases.length !== 3 ||
+      manifest.objects.length < 2 ||
+      !manifest.seal
+    )
+      throw Error('Missing coordinated recovery proof');
+    const saved = {
+      generation: manifest.seal.generation,
+      objects: manifest.objects.length,
+      bytes: Buffer.byteLength(archive.body),
+      captureMs: performance.now() - start,
+    };
+    if (!checkpoints.length) {
+      const key = await crypto.subtle.generateKey('Ed25519', false, [
+        'sign',
+        'verify',
+      ]);
+      const protectedState = await fence.forRunner('backup-verifier', () =>
+        sealProtection(fixture, archive.sha256, at + 1000, key.privateKey),
+      );
+      const restoreStart = performance.now();
+      const recovered = await fence.forRunner('backup-verifier', () =>
+        restore(
+          () => isolatedIntegration({ events: true }),
+          archive.body,
+          archive.sha256,
+          {
+            protection: protectedState,
+            publicKey: key.publicKey,
+            minimumProtectionAt: at + 1000,
+            coordinator: fixture,
+          },
+        ),
+      );
+      try {
+        if ((await (await recovered.eventRead()).json()).items.length)
+          throw Error('Restored event was reactivated');
+        saved.restoreMs = performance.now() - restoreStart;
+      } finally {
+        await recovered.close();
+      }
+    }
+    checkpoints.push(saved);
+    out('checkpoints', checkpoints);
+    return Response.json({ generation: saved.generation });
+  }
+  const rightsHold = () =>
+    staffPost('rights', rightsSession, {
+      action: 'rights-hold',
+      id: rightsTarget.id,
+      revision: rightsTarget.revision,
+      epoch: rightsTarget.epoch,
+      reason: 'controlled rights removal',
+      check: {
+        sourceId: rightsSource.id,
+        document: rightsSource.documentVersion,
+        excerpt: 'synthetic restriction',
+      },
+    });
   const periodic = [
     [
       'draft',
@@ -200,18 +305,48 @@ try {
     ['upload', upload],
   ];
   const faultId = 'soak-injected-fault';
-  const injected = await fixture
-    .runDelivery(faultId, () => {
-      throw Error('Controlled transient sink fault');
-    })
-    .catch((error) => error.message);
-  if (injected !== 'Controlled transient sink fault')
-    throw Error('Fault fixture unavailable');
+  const commands = {
+    async execute({ index, phase }) {
+      let selected;
+      if (phase === 'normal' && index === (smoke ? 1 : 35))
+        selected = ['backup', backup];
+      else if (phase === 'normal' && index === (smoke ? 2 : 80))
+        selected = ['rights', rightsHold];
+      else
+        selected =
+          index % (smoke ? 5 : 100) === 0
+            ? periodic[Math.floor(index / (smoke ? 5 : 100)) % periodic.length]
+            : scenarios[index % scenarios.length];
+      const [name, run] = selected;
+      try {
+        const reply = await run(index);
+        if (!(reply instanceof Response)) return { name, state: reply.state };
+        const headers = Object.fromEntries(reply.headers);
+        const body = await reply.arrayBuffer();
+        return { name, response: { status: reply.status, headers, body } };
+      } catch (error) {
+        if (name === 'backup') out('backup-error', { reason: error.message });
+        return {
+          name,
+          type: error?.name,
+          cause: error?.message === 'STUDIO_BUDGET' ? 'limited' : 'error',
+        };
+      }
+    },
+  };
+  runners.push(
+    isolatedRunner(fence, commands),
+    isolatedRunner(fence, commands),
+  );
+  out('runners', {
+    authority: process.pid,
+    executors: runners.map(({ pid }) => pid),
+  });
   let seq = 0;
   for (const phase of [
     {
       name: 'normal',
-      durationMs: smoke ? 5000 : 3_600_000,
+      durationMs: smoke ? 15_000 : 3_600_000,
       concurrency: 1,
       intervalMs: smoke ? 200 : 3000,
     },
@@ -241,6 +376,15 @@ try {
     const started = performance.now(),
       cpu = process.cpuUsage();
     let nextCheckpoint = started + 60_000;
+    if (phase.name === 'peak') {
+      const injected = await fixture
+        .runDelivery(faultId, () => {
+          throw Error('Controlled transient sink fault');
+        })
+        .catch((error) => error.message);
+      if (injected !== 'Controlled transient sink fault')
+        throw Error('Fault fixture unavailable');
+    }
     if (phase.name === 'recovery') {
       if (recoveryProbe) {
         const held = await fixture.budget.reserve(
@@ -268,6 +412,15 @@ try {
           .read(new Request('https://synthetic.invalid/v1/content/r07-news'))
           .then((reply) => reply.status);
       const before = await status();
+      nextOperatorRenewal = await renewOperator();
+      const emergency = await staffPost('emergency', operatorSession, {
+        action: 'stop',
+        lane: 'ads',
+        reason: 'controlled budget pressure',
+        recovery: 'review after recovery',
+      });
+      if (emergency.status !== 200)
+        throw Error('Authorized emergency stop was unavailable');
       if (
         recoveryProbe &&
         (before !== 503 || protectedWork.state !== 'reserved')
@@ -286,6 +439,7 @@ try {
         protection: protectedWork.state,
         before,
         after,
+        emergency: emergency.status,
         clock: 'synthetic UTC rollover',
       };
     }
@@ -305,44 +459,49 @@ try {
       await Promise.all(
         Array.from({ length: phase.concurrency }, async () => {
           const index = seq++;
-          const [name, run] =
-            index % (smoke ? 5 : 100) === 0
-              ? periodic[
-                  Math.floor(index / (smoke ? 5 : 100)) % periodic.length
-                ]
-              : scenarios[index % scenarios.length];
           const first = performance.now();
-          let status;
+          let status,
+            name = 'runner';
           try {
-            const response = await run(index);
-            if (response instanceof Response) {
-              const body = Buffer.from(await response.arrayBuffer());
+            const operation = await runners[index % runners.length].submit(
+              'execute',
+              fence.state().generation,
+              { index, phase: phase.name },
+            );
+            name = operation.name;
+            if (operation.cause) {
+              status = operation.cause;
+              const key = name + ':' + (operation.type ?? 'unknown');
+              result.failures[key] = (result.failures[key] ?? 0) + 1;
+            } else if (operation.response) {
+              const response = operation.response;
+              const body = Buffer.from(response.body);
               result.bytes += body.byteLength;
               const code =
                 response.status >= 400 &&
-                response.headers
-                  .get('content-type')
-                  ?.includes('application/json')
+                response.headers['content-type']?.includes('application/json')
                   ? JSON.parse(body.toString()).error?.code
                   : undefined;
               status =
                 response.status === 304
                   ? 'notModified'
-                  : response.ok
+                  : response.status >= 200 && response.status < 300
                     ? 'ok'
-                    : code === 'integration_contended'
-                      ? 'contended'
-                      : response.status === 429 ||
-                          /limit|budget|quota/u.test(code ?? '')
-                        ? 'limited'
-                        : 'http-' + response.status;
+                    : response.headers['x-astro-catalog-reason']
+                      ? response.headers['x-astro-catalog-reason']
+                      : code === 'integration_contended'
+                        ? 'contended'
+                        : response.status === 429 ||
+                            /limit|budget|quota/u.test(code ?? '')
+                          ? 'limited'
+                          : 'http-' + response.status;
             } else {
               status =
-                response.state === 'completed'
+                operation.state === 'completed'
                   ? 'ok'
-                  : response.state === 'limited'
+                  : operation.state === 'limited'
                     ? 'limited'
-                    : response.state;
+                    : operation.state;
             }
           } catch (error) {
             status = error?.message === 'STUDIO_BUDGET' ? 'limited' : 'error';
@@ -414,6 +573,10 @@ try {
     });
     console.log(JSON.stringify(samples.at(-1)));
   }
+  if (samples[0].paths.backup?.ok !== 1 || samples[0].paths.rights?.ok !== 1)
+    throw Error('Missing coordinated backup or protective rights evidence');
 } finally {
+  await Promise.all(runners.map((runner) => runner.close()));
   await fixture.close();
+  fence.close();
 }

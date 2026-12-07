@@ -33,6 +33,31 @@ Future<WidgetMember> app(
 }
 
 void main() {
+  testWidgets('member help submits an appeal with its moderation reference', (
+    tester,
+  ) async {
+    final client = await app(tester);
+    await go(tester, 'マイページ');
+    await tester.scrollUntilVisible(find.text('ヘルプ'), 220);
+    await tester.ensureVisible(find.text('ヘルプ'));
+    await tester.pumpAndSettle();
+    await go(tester, 'ヘルプ');
+    await go(tester, '非表示の措置に異議を申し立てる');
+    await go(tester, '提出する');
+    expect(client.sent, isEmpty);
+    await tester.enterText(find.widgetWithText(TextField, '措置の受付番号'), '42');
+    await tester.enterText(
+      find.widgetWithText(TextField, '理由'),
+      '投稿の内容を確認してください。',
+    );
+    await go(tester, '提出する');
+    expect(client.sent.single, containsPair('path', '/v1/me/appeals'));
+    expect(client.sent.single['body'], {
+      'report': 42,
+      'body': '投稿の内容を確認してください。',
+    });
+  });
+
   testWidgets(
     'signed-in tabs retain board and gallery navigation and gallery requires a picture',
     (tester) async {

@@ -45,13 +45,15 @@ async function modules() {
 /** Intentionally has no listener, provider credentials, or production bindings. */
 export async function isolatedIntegration(options = {}) {
   const m = await modules();
-  const barrier = workBarrier();
+  const barrier = options.barrier ?? workBarrier();
+  const guard = () => barrier.guard?.();
   const observed = new AsyncLocalStorage();
   const bindDatabase = (db) => {
     const target = () => {
       const current = observed.getStore();
       if (!current) return db;
-      if (!current.databases.has(db)) current.databases.set(db, meterD1(db));
+      if (!current.databases.has(db))
+        current.databases.set(db, meterD1(db, guard));
       return current.databases.get(db).db;
     };
     return {
@@ -61,6 +63,7 @@ export async function isolatedIntegration(options = {}) {
   };
   const bindImageBucket = (bucket) => ({
     async put(key, data, options) {
+      guard();
       const current = observed.getStore();
       if (current) current.r2 ??= { r2A: 0, r2Bytes: 0 };
       if (current) current.r2.r2A++;
@@ -68,7 +71,10 @@ export async function isolatedIntegration(options = {}) {
       if (current && result) current.r2.r2Bytes += data.byteLength;
       return result;
     },
-    delete: (key) => bucket.delete(key),
+    delete(key) {
+      guard();
+      return bucket.delete(key);
+    },
   });
   const admin = await isolatedAdmin({
     ...options,
@@ -78,12 +84,50 @@ export async function isolatedIntegration(options = {}) {
     allowAppeals: true,
     allowCreative: true,
     accountMeter: true,
+    ...(barrier.accepts
+      ? {
+          meterEffectGate: (request) =>
+            new Response(null, {
+              status: barrier.accepts(
+                request.headers.get('x-astro-local-fence'),
+              )
+                ? 204
+                : 409,
+            }),
+        }
+      : {}),
   });
+  if (barrier.guard) {
+    const wire = admin.studio.simulator;
+    const deliver = wire.request.bind(wire);
+    wire.request = async (request) => {
+      guard();
+      const response = await deliver(request);
+      guard();
+      return response;
+    };
+  }
   const { db, clock, catalog } = admin.studio;
   let events;
   try {
     if (options.events) events = await eventDatabase();
     await db.batch(m.budgetSchema.map((query) => db.prepare(query)));
+    await db
+      .prepare(`CREATE TABLE r09_suppressed_effect(
+      lane TEXT NOT NULL CHECK(lane IN ('event','science','weekend')),
+      id TEXT NOT NULL, PRIMARY KEY(lane,id))`)
+      .run();
+    const suppressed = (lane, id) =>
+      bindDatabase(db)
+        .prepare('SELECT 1 FROM r09_suppressed_effect WHERE lane=? AND id=?')
+        .bind(lane, id)
+        .first();
+    const delivery = admin.studio.delivery;
+    const dispatchScience = delivery.dispatch.bind(delivery);
+    delivery.dispatch = async (id, wire) =>
+      (await suppressed('science', id))
+        ? { state: 'uncertain' }
+        : dispatchScience(id, wire);
     const zero = Object.fromEntries(
       Object.keys(m.limits).map((key) => [key, 0]),
     );
@@ -117,7 +161,12 @@ export async function isolatedIntegration(options = {}) {
               d1Reads += usage.rowsRead;
               d1Writes += usage.rowsWritten;
             }
-            return { workerRequests: 1, d1Reads, d1Writes, ...scope.r2 };
+            return {
+              workerRequests: cost.workerRequests ?? 0,
+              d1Reads,
+              d1Writes,
+              ...scope.r2,
+            };
           }
         : undefined;
       return runWork(budget, lane, cost, () => observed.run(scope, op), {
@@ -126,7 +175,10 @@ export async function isolatedIntegration(options = {}) {
         includedCatalogRead,
       });
     };
-    const run = (...work) => barrier.run(() => account(...work));
+    const run = (...work) =>
+      barrier.run(() => account(...work), {
+        protective: ['protection', 'protection-check'].includes(work[0]),
+      });
     const read = async (request) =>
       asResponse(
         await run(
@@ -138,7 +190,26 @@ export async function isolatedIntegration(options = {}) {
           request.method === 'GET',
         ),
       );
-    const fetch = async (request) => {
+    const fetch = async (input) => {
+      const { request, authorize, error } = await admin.protection(input);
+      if (error) return error;
+      if (authorize) {
+        const checked = asResponse(
+          await run(
+            'protection-check',
+            { workerRequests: 1, d1Reads: 8 },
+            authorize,
+          ),
+        );
+        if (!checked.ok) return checked;
+        return asResponse(
+          await run(
+            'protection',
+            { ...workCosts.admin, workerRequests: 0 },
+            () => admin.fetch(request),
+          ),
+        );
+      }
       const [lane, cost] = routeAccount(request, 'admin');
       return asResponse(
         await run(
@@ -154,38 +225,55 @@ export async function isolatedIntegration(options = {}) {
     const host = admin.membership.emulator;
     const memberFetch = async (input, init) => {
       const request = new Request(input, init);
+      if (new URL(request.url).pathname.startsWith('/__r09/'))
+        return new Response(null, { status: 404 });
       const [lane, cost] = routeAccount(request, 'member');
+      return memberRequest(request, lane, cost);
+    };
+    async function memberRequest(request, lane, cost) {
       let actual;
       return asResponse(
-        await barrier.run(() =>
-          runWork(
-            budget,
-            lane,
-            cost,
-            async () => {
-              const reply = await host.dispatchFetch(request.url, {
-                method: request.method,
-                headers: Object.fromEntries(request.headers),
-                ...(request.body ? { body: request.body, duplex: 'half' } : {}),
-              });
-              const headers = new Headers(reply.headers);
-              const receipt = headers.get('x-astro-isolated-usage');
-              if (receipt) actual = JSON.parse(receipt);
-              headers.delete('x-astro-isolated-usage');
-              // The isolated worker bounds list and media responses. Read the
-              // bytes while the original Miniflare reply owns its stream.
-              const body =
-                reply.body === null ? null : await reply.arrayBuffer();
-              return new Response(body, {
-                status: reply.status,
-                headers,
-              });
-            },
-            { id: lane + '.' + randomUUID(), actual: () => actual },
-          ),
+        await barrier.run(
+          () =>
+            runWork(
+              budget,
+              lane,
+              cost,
+              async () => {
+                guard();
+                const reply = await host.dispatchFetch(request.url, {
+                  method: request.method,
+                  headers: {
+                    ...Object.fromEntries(request.headers),
+                    'x-astro-local-meter': admin.membership.meterKey,
+                    ...(barrier.ticket
+                      ? { 'x-astro-local-fence': barrier.ticket() }
+                      : {}),
+                  },
+                  ...(request.body
+                    ? { body: request.body, duplex: 'half' }
+                    : {}),
+                });
+                const headers = new Headers(reply.headers);
+                const receipt = headers.get('x-astro-isolated-usage');
+                if (receipt) actual = JSON.parse(receipt);
+                headers.delete('x-astro-isolated-usage');
+                // The isolated worker bounds list and media responses. Read the
+                // bytes while the original Miniflare reply owns its stream.
+                const body =
+                  reply.body === null ? null : await reply.arrayBuffer();
+                guard();
+                return new Response(body, {
+                  status: reply.status,
+                  headers,
+                });
+              },
+              { id: lane + '.' + randomUUID(), actual: () => actual },
+            ),
+          { protective: lane === 'protection' },
         ),
       );
-    };
+    }
     const eventDelivery = (id, usage, operation) => {
       if (!events) return Promise.resolve({ state: 'unavailable' });
       return run(
@@ -212,12 +300,21 @@ export async function isolatedIntegration(options = {}) {
       read,
       fetch,
       memberFetch,
+      memberSweep: () =>
+        memberRequest(
+          new Request('http://localhost/__r09/media-sweep', { method: 'POST' }),
+          'member',
+          workCosts.mediaSweep,
+        ),
       placements: {
         flush: () =>
-          run('ads', workCosts.adFlush, () => admin.placements.flush()),
+          admin.placements.pending.size
+            ? run('ads', workCosts.adFlush, () => admin.placements.flush())
+            : Promise.resolve({ state: 'idle' }),
       },
       membership: {
-        ...admin.membership,
+        db: admin.membership.db,
+        bucket: admin.membership.bucket,
         emulator: { dispatchFetch: memberFetch },
       },
       runEvents: (id, op) =>
@@ -288,6 +385,8 @@ export async function isolatedIntegration(options = {}) {
         }),
       dispatchEvent: (id, deliveryId, usage) =>
         eventDelivery(id, usage, async (_db, _local, store) => {
+          if (await suppressed('event', deliveryId))
+            return { state: 'uncertain' };
           if (await admin.stopped('telegram')) return { state: 'stopped' };
           const claim = await store.claim(deliveryId, usage);
           return claim
@@ -304,7 +403,7 @@ export async function isolatedIntegration(options = {}) {
           store.reconcileIssue(deliveryId, admin.studio.simulator, usage),
         ),
       checkpoint: (op) =>
-        barrier.exclusive(async () => {
+        barrier.exclusive(async (seal) => {
           let actual;
           const result = await runWork(
             budget,
@@ -313,7 +412,7 @@ export async function isolatedIntegration(options = {}) {
             () =>
               op((record) => {
                 actual = record;
-              }),
+              }, seal),
             { actual: () => actual },
           );
           if (result.state !== 'completed')
@@ -321,16 +420,31 @@ export async function isolatedIntegration(options = {}) {
           return result.value;
         }),
       recoveryAdmission: async (cost, op) => {
-        const result = await run(
-          'protection',
-          cost,
-          op,
-          'restore.' + randomUUID(),
-          false,
-        );
-        if (result.state !== 'completed')
-          throw Error('Fixture restore budget ' + result.state);
-        return result.value;
+        let actual, staged;
+        try {
+          const result = await barrier.run(
+            () =>
+              runWork(
+                budget,
+                'protection',
+                cost,
+                async () => {
+                  staged = await op((record) => {
+                    actual = record;
+                  }, guard);
+                  return staged;
+                },
+                { id: 'restore.' + randomUUID(), actual: () => actual },
+              ),
+            { protective: true },
+          );
+          if (result.state !== 'completed')
+            throw Error('Fixture restore budget ' + result.state);
+          return result.value;
+        } catch (error) {
+          await staged?.close();
+          throw error;
+        }
       },
       async close() {
         await Promise.all([admin.close(), events?.close()]);
