@@ -1,6 +1,12 @@
 import { lstatSync, realpathSync, statSync } from 'node:fs';
 import path from 'node:path';
-export const ROOT = 'E:/Astro-Events-JP';
+
+const PROJECT_ROOTS = ['D:/Astro-Events-JP', 'E:/Astro-Events-JP'];
+export const ROOT =
+  PROJECT_ROOTS.find(
+    (root) =>
+      path.resolve(root, 'repo').toLowerCase() === process.cwd().toLowerCase(),
+  ) ?? PROJECT_ROOTS[0];
 export function assertNoLinks(target) {
   let current = path.resolve(target);
   for (;;) {
@@ -44,7 +50,7 @@ export function assertLocal(cwd = process.cwd(), root = ROOT) {
     realpathSync(cwd).toLowerCase() !==
     realpathSync(path.join(root, 'repo')).toLowerCase()
   ) {
-    throw new Error('Run from E:/Astro-Events-JP/repo only');
+    throw new Error('Run from the selected Astro-Events-JP/repo only');
   }
   return root;
 }
@@ -57,7 +63,7 @@ export function preflight() {
     return { mode: 'cloud', root: process.cwd(), localDriveVerified: false };
   }
   return {
-    mode: 'windows-e-drive',
+    mode: `windows-${ROOT[0].toLowerCase()}-drive`,
     root: assertLocal(),
     localDriveVerified: true,
   };

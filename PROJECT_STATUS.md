@@ -1,3 +1,9 @@
+# DEV-R08 관리자·공지·광고 격리 검증
+
+일본어 관리자 콘솔, 독립 패스키·역할, 과학·권리 검토, 커뮤니티 대응, 광고·공지와 Flutter 합성 연결을 검증했다. DEV-R08R2의 E 드라이브 전체 백엔드 1,059개 및 Flutter 52개, 별도 루프백과 Chrome 합성 인증, 원본 무결성을 확인했다. [실행·구조·비용](docs/dev-r08/README.md) · [요구사항 감사](docs/dev-r08/audit.md) · [최종 재검증](docs/dev-r08/revalidation.md)
+
+DEV-R02는 READY_FOR_CONTROLLED_TEST다. 실제 운영, 원격 스키마 변경, 실제 수집·발송, 광고·회원 기능 활성화는 별도 승인이 필요하다. DEV-R09는 별도 승인 후 시작한다.
+
 # DEV-R07 일본어 편집·Telegram·X 작업실
 
 R04의 현재 검증, 출처 및 채널별 권리로 12개 분야의 일본어 초안을 만들고, 격리 D1에서 X 가중자·수동 게시 기록과 Telegram 선택·JST 요약·A/B의 복구를 검증한다. [구현 및 운영 경계](docs/dev-r07/completion.md) · [12종 합성 초안](docs/dev-r07/samples.md) · [요구사항 대조](docs/dev-r07/audit.md) · [공유 예산 모델](docs/dev-r07/budget.md)

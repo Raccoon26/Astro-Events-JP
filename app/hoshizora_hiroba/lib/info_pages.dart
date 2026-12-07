@@ -6,6 +6,7 @@ import 'components.dart';
 import 'data.dart';
 import 'models.dart';
 import 'membership/profile.dart';
+import 'placements.dart';
 import 'visuals.dart';
 
 final homeFeed = FutureProvider.autoDispose(
@@ -47,130 +48,150 @@ class HomePage extends ConsumerWidget {
               ),
       ],
     );
-    return RefreshIndicator(
-      onRefresh: () async {
-        ref.invalidate(homeFeed);
-        ref.invalidate(homeEvents);
-        await Future.wait([
-          ref.read(homeFeed.future).then<void>((_) {}, onError: (Object _) {}),
-          ref
-              .read(homeEvents.future)
-              .then<void>((_) {}, onError: (Object _) {}),
-        ]);
-      },
-      child: ListView(
-        key: const PageStorageKey('home-feed'),
-        padding: const EdgeInsets.fromLTRB(14, 12, 14, 24),
-        children: [
-          ClipRRect(
-            borderRadius: BorderRadius.circular(16),
-            child: Stack(
+    return Column(
+      children: [
+        Expanded(
+          child: RefreshIndicator(
+            onRefresh: () async {
+              ref.invalidate(homeFeed);
+              ref.invalidate(homeEvents);
+              ref.invalidate(placementsProvider(homePlacements));
+              await Future.wait([
+                ref
+                    .read(homeFeed.future)
+                    .then<void>((_) {}, onError: (Object _) {}),
+                ref
+                    .read(homeEvents.future)
+                    .then<void>((_) {}, onError: (Object _) {}),
+              ]);
+            },
+            child: ListView(
+              key: const PageStorageKey('home-feed'),
+              padding: const EdgeInsets.fromLTRB(14, 12, 14, 24),
               children: [
-                const Positioned.fill(child: SkyArt(seed: 5, hero: true)),
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 17, 15, 20),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
+                const PlacementSlot(homePlacements, PlacementPosition.notice),
+                const PlacementSlot(homePlacements, PlacementPosition.top),
+                ClipRRect(
+                  borderRadius: BorderRadius.circular(16),
+                  child: Stack(
                     children: [
-                      Text(
-                        '星空ひろば · サンプル',
-                        style: theme.textTheme.bodySmall?.copyWith(
-                          color: gold,
-                          fontWeight: FontWeight.w700,
+                      const Positioned.fill(child: SkyArt(seed: 5, hero: true)),
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(16, 17, 15, 20),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              '星空ひろば · サンプル',
+                              style: theme.textTheme.bodySmall?.copyWith(
+                                color: gold,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                            const SizedBox(height: 8),
+                            Text(
+                              '宇宙を、もっと身近に。',
+                              style: theme.textTheme.headlineMedium,
+                            ),
+                            const SizedBox(height: 6),
+                            Text(
+                              '天文ニュース、観測会、夜空の見どころ。',
+                              style: theme.textTheme.bodyMedium,
+                            ),
+                          ],
                         ),
-                      ),
-                      const SizedBox(height: 8),
-                      Text(
-                        '宇宙を、もっと身近に。',
-                        style: theme.textTheme.headlineMedium,
-                      ),
-                      const SizedBox(height: 6),
-                      Text(
-                        '天文ニュース、観測会、夜空の見どころ。',
-                        style: theme.textTheme.bodyMedium,
                       ),
                     ],
                   ),
                 ),
+                const SizedBox(height: 18),
+                const SectionTitle('天文情報を探す'),
+                const SizedBox(height: 9),
+                LayoutBuilder(
+                  builder: (context, bounds) {
+                    final large =
+                        MediaQuery.textScalerOf(context).scale(14) > 19;
+                    final columns = large || bounds.maxWidth < 320
+                        ? 2
+                        : bounds.maxWidth > 650
+                        ? 4
+                        : 3;
+                    final width =
+                        (bounds.maxWidth - (columns - 1) * 7) / columns;
+                    return Wrap(
+                      spacing: 7,
+                      runSpacing: 7,
+                      children: [
+                        for (final kind in ContentKind.values)
+                          SizedBox(width: width, child: _CategoryTile(kind)),
+                      ],
+                    );
+                  },
+                ),
+                const SizedBox(height: 13),
+                SectionTitle('近日のイベント', onMore: () => context.go('/events')),
+                events.when(
+                  data: (page) => page.items.isEmpty
+                      ? const Advisory('対象のイベントはありません')
+                      : EventCard(page.items.first),
+                  error: (e, _) => Advisory(
+                    problem(e),
+                    retry: () => ref.invalidate(homeEvents),
+                  ),
+                  loading: () => const LinearProgressIndicator(
+                    semanticsLabel: 'イベントを読み込み中',
+                  ),
+                ),
+                const SizedBox(height: 13),
+                if (feed.value?.offlineAt case final DateTime at)
+                  Advisory(
+                    'オフライン · ${jst(at)} の保存要約です。公開状況は接続後に再確認してください。',
+                    retry: () => ref.invalidate(homeFeed),
+                    icon: Icons.cloud_off_outlined,
+                  ),
+                if (feed.hasError)
+                  Advisory(
+                    problem(feed.error),
+                    retry: () => ref.invalidate(homeFeed),
+                  ),
+                if (feed.isLoading)
+                  const LinearProgressIndicator(semanticsLabel: '天文情報を読み込み中'),
+                if (values.isNotEmpty) ...[
+                  block(
+                    '最新の天文ニュース',
+                    values.where((i) => i.kind == ContentKind.news),
+                    ContentKind.news,
+                  ),
+                  block(
+                    '研究・論文',
+                    values.where((i) => i.kind == ContentKind.research),
+                    ContentKind.research,
+                  ),
+                  block(
+                    '公式天体写真',
+                    values.where((i) => i.kind == ContentKind.photo),
+                    ContentKind.photo,
+                  ),
+                  block(
+                    '天文現象',
+                    values.where((i) => i.kind == ContentKind.phenomenon),
+                    ContentKind.phenomenon,
+                  ),
+                  block(
+                    '宇宙天気',
+                    values.where((i) => i.kind == ContentKind.weather),
+                    ContentKind.weather,
+                  ),
+                ],
               ],
             ),
           ),
-          const SizedBox(height: 18),
-          const SectionTitle('天文情報を探す'),
-          const SizedBox(height: 9),
-          LayoutBuilder(
-            builder: (context, bounds) {
-              final large = MediaQuery.textScalerOf(context).scale(14) > 19;
-              final columns = large || bounds.maxWidth < 320
-                  ? 2
-                  : bounds.maxWidth > 650
-                  ? 4
-                  : 3;
-              final width = (bounds.maxWidth - (columns - 1) * 7) / columns;
-              return Wrap(
-                spacing: 7,
-                runSpacing: 7,
-                children: [
-                  for (final kind in ContentKind.values)
-                    SizedBox(width: width, child: _CategoryTile(kind)),
-                ],
-              );
-            },
-          ),
-          const SizedBox(height: 13),
-          SectionTitle('近日のイベント', onMore: () => context.go('/events')),
-          events.when(
-            data: (page) => page.items.isEmpty
-                ? const Advisory('対象のイベントはありません')
-                : EventCard(page.items.first),
-            error: (e, _) =>
-                Advisory(problem(e), retry: () => ref.invalidate(homeEvents)),
-            loading: () =>
-                const LinearProgressIndicator(semanticsLabel: 'イベントを読み込み中'),
-          ),
-          const SizedBox(height: 13),
-          if (feed.value?.offlineAt case final DateTime at)
-            Advisory(
-              'オフライン · ${jst(at)} の保存要約です。公開状況は接続後に再確認してください。',
-              retry: () => ref.invalidate(homeFeed),
-              icon: Icons.cloud_off_outlined,
-            ),
-          if (feed.hasError)
-            Advisory(
-              problem(feed.error),
-              retry: () => ref.invalidate(homeFeed),
-            ),
-          if (feed.isLoading)
-            const LinearProgressIndicator(semanticsLabel: '天文情報を読み込み中'),
-          if (values.isNotEmpty) ...[
-            block(
-              '最新の天文ニュース',
-              values.where((i) => i.kind == ContentKind.news),
-              ContentKind.news,
-            ),
-            block(
-              '研究・論文',
-              values.where((i) => i.kind == ContentKind.research),
-              ContentKind.research,
-            ),
-            block(
-              '公式天体写真',
-              values.where((i) => i.kind == ContentKind.photo),
-              ContentKind.photo,
-            ),
-            block(
-              '天文現象',
-              values.where((i) => i.kind == ContentKind.phenomenon),
-              ContentKind.phenomenon,
-            ),
-            block(
-              '宇宙天気',
-              values.where((i) => i.kind == ContentKind.weather),
-              ContentKind.weather,
-            ),
-          ],
-        ],
-      ),
+        ),
+        const Padding(
+          padding: EdgeInsets.symmetric(horizontal: 14),
+          child: PlacementSlot(homePlacements, PlacementPosition.bottom),
+        ),
+      ],
     );
   }
 }
