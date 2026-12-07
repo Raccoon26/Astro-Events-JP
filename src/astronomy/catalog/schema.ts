@@ -35,5 +35,5 @@ export const catalogFixtureSchema = [
   'CREATE INDEX r04_related_time ON r04_relation(object_id,published DESC,id,revision)',
   'CREATE INDEX r04_related_owner ON r04_relation(id)',
   `CREATE TABLE r04_usage (day TEXT PRIMARY KEY, writes INTEGER NOT NULL DEFAULT 0,
-    reads INTEGER NOT NULL DEFAULT 0)`,
+    reads INTEGER NOT NULL DEFAULT 0, protection INTEGER NOT NULL DEFAULT 0 CHECK(protection BETWEEN 0 AND 16))`,
 ] as const;

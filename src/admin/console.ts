@@ -2,7 +2,14 @@ import { astronomyRead } from '../astronomy/catalog/api';
 import type { AstronomyCatalog } from '../astronomy/catalog/store';
 import type { EditorialStudio } from '../editorial/studio';
 import type { ScienceTelegram } from '../editorial/telegram';
-import { HttpError, json, object, reject, text } from '../membership/http';
+import {
+  bytes,
+  HttpError,
+  json,
+  object,
+  reject,
+  text,
+} from '../membership/http';
 import type { FakeNotificationWire } from '../notifications/fake';
 import {
   type Actor,
@@ -10,13 +17,20 @@ import {
   areas,
   audit,
   permits,
+  type Role,
   requireArea,
   requireRecent,
+  requireRole,
   sql,
 } from './access';
 import { StaffAuth, type StaffConfig } from './auth';
 import { AdminCatalog } from './catalog';
 import { AdminCommunity } from './community';
+import {
+  type CreativeOptions,
+  creativeStatus,
+  quarantineCreative,
+} from './creative';
 import { Placements } from './placements';
 import {
   budgetStatus,
@@ -39,10 +53,44 @@ type Options = {
   eventOverview: unknown;
   fixtureAds: boolean;
   usage: () => UsageObservation | undefined;
+  creative?: CreativeOptions;
+  globalEmergency?: {
+    emergencyStatus(): { item: unknown; approvals: unknown[] };
+    emergency(
+      action: 'stop' | 'request-resume' | 'resume',
+      actor: string,
+      input: { reason?: string; recovery?: string; approval?: string },
+    ): boolean | string;
+  };
 };
 
 const fingerprint = /^[a-f0-9]{64}$/;
 const boundedId = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,79}$/;
+
+const protectiveActions = {
+  sources: { revoke: 'source' },
+  staff: { revoke: 'system' },
+  emergency: { stop: 'system' },
+  moderation: {
+    hide: 'community',
+    suspend: 'community',
+    'request-delete': 'community',
+    delete: 'community',
+  },
+  telegram: { cancel: 'editor' },
+  content: {
+    'rights-hold': 'rights',
+    withdrawal: 'science',
+    revision: 'editor',
+  },
+  'science-review': { withdrawal: 'science' },
+  rights: { 'rights-hold': 'rights' },
+  corrections: {
+    'rights-hold': 'rights',
+    withdrawal: 'science',
+    revision: 'editor',
+  },
+} satisfies Partial<Record<Area, Record<string, Role>>>;
 
 export async function consoleFixture(options: Options) {
   const { db, membership, auth, clock, delivery, simulator } = options;
@@ -110,11 +158,45 @@ export async function consoleFixture(options: Options) {
           WHERE kind='resume' ORDER BY expires DESC LIMIT 24`,
         ),
       ]);
-      return json({ items: items?.results, approvals: approvals?.results });
+      const global = options.globalEmergency?.emergencyStatus();
+      return json({
+        items: [...(items?.results ?? []), ...(global ? [global.item] : [])],
+        approvals: [
+          ...(approvals?.results ?? []),
+          ...(global?.approvals ?? []),
+        ],
+      });
     }
     const input = await object(request),
       now = clock();
     const lane = text(input.lane, 1, 32) as StopLane;
+    if (input.lane === 'all' && options.globalEmergency) {
+      requireRole(actor, 'system');
+      const { globalEmergency } = options;
+      if (input.action === 'stop') {
+        const reason = text(input.reason, 3, 500),
+          recovery = text(input.recovery, 3, 500);
+        return globalEmergency.emergency('stop', actor.id, { reason, recovery })
+          ? json({ stopped: true })
+          : reject(409, 'stop_conflict');
+      }
+      if (input.action === 'request-resume') {
+        const reason = text(input.reason, 3, 500);
+        const approval = globalEmergency.emergency('request-resume', actor.id, {
+          reason,
+        });
+        return typeof approval === 'string'
+          ? json({ approval }, 202)
+          : reject(409, 'resume_conflict');
+      }
+      if (input.action === 'resume') {
+        const approval = text(input.approval, 36, 36);
+        return globalEmergency.emergency('resume', actor.id, { approval })
+          ? json({ resumed: true })
+          : reject(409, 'independent_approval_required');
+      }
+      return reject(400, 'invalid_action');
+    }
     if (!Object.hasOwn(lanes, lane)) return reject(400, 'invalid_lane');
     if (input.action === 'stop') {
       const reason = text(input.reason, 3, 500),
@@ -351,11 +433,26 @@ export async function consoleFixture(options: Options) {
         preferences: preferences?.results,
       });
     }
-    if (!budget().discretionary)
-      return reject(503, 'discretionary_budget_unavailable');
     const input = await object(request);
     const id = text(input.id ?? '', 0, 80);
     const reason = text(input.reason, 3, 500);
+    if (area === 'telegram' && input.action === 'cancel') {
+      requireRole(actor, 'editor');
+      if (!fingerprint.test(id)) return reject(400, 'invalid_identifier');
+      const [changed] = await db.batch([
+        sql(
+          db,
+          "UPDATE r07_outbox SET state='held',reason='cancelled',owner=NULL,lease=NULL,next_attempt=NULL WHERE id=? AND state IN ('pending','failed')",
+          id,
+        ),
+        audit(db, actor.id, 'workshop.cancel', id, reason, clock(), true),
+      ]);
+      if (changed?.meta.changes !== 1)
+        return reject(409, 'delivery_not_cancellable');
+      return json({ cancelled: true });
+    }
+    if (!budget().discretionary)
+      return reject(503, 'discretionary_budget_unavailable');
     let result: unknown;
     if (input.action === 'draft') {
       if (!boundedId.test(id)) return reject(400, 'invalid_identifier');
@@ -472,6 +569,14 @@ export async function consoleFixture(options: Options) {
     if (path.startsWith('/v1/admin/auth/'))
       return staff.endpoint(request, path.slice('/v1/admin/auth/'.length));
     const actor = await staff.actor(request);
+    if (path === '/v1/admin/ads/creative' && options.creative) {
+      requireArea(actor, 'ads');
+      if (request.method === 'GET') return creativeStatus(request, db);
+      if (request.method !== 'POST') return reject(405, 'method_not_allowed');
+      requireRecent(actor, clock());
+      if (await stopped('ads')) return reject(503, 'ads_stopped');
+      return quarantineCreative(request, db, actor, clock, options.creative);
+    }
     if (path === '/v1/admin/session' && request.method === 'GET')
       return json({
         id: actor.id,
@@ -546,6 +651,75 @@ export async function consoleFixture(options: Options) {
   return {
     stopped,
     placements,
+    async protection(request: Request) {
+      const url = new URL(request.url);
+      const area = url.pathname.slice('/v1/admin/'.length);
+      if (
+        request.method !== 'POST' ||
+        !url.pathname.startsWith('/v1/admin/') ||
+        !Object.hasOwn(protectiveActions, area) ||
+        url.origin !== auth.origin ||
+        url.search.length > 800 ||
+        request.headers.get('origin') !== auth.origin ||
+        request.headers.get('sec-fetch-site') === 'cross-site' ||
+        request.headers.has('authorization')
+      )
+        return { request };
+      try {
+        const payload = await bytes(request, 16_384);
+        const init = {
+          method: 'POST',
+          headers: request.headers,
+          body: payload,
+        };
+        request = new Request(request.url, init);
+        const { action, content, revision, lane } = await object(
+          new Request(request.url, init),
+        );
+        if (
+          options.globalEmergency &&
+          area === 'emergency' &&
+          lane === 'all' &&
+          (action === 'request-resume' || action === 'resume')
+        )
+          return { request, recoveryControl: true };
+        const actions = protectiveActions[
+          area as keyof typeof protectiveActions
+        ] as Record<string, Role>;
+        if (typeof action !== 'string' || !Object.hasOwn(actions, action))
+          return { request };
+        if (
+          action === 'revision' &&
+          (typeof revision !== 'number' ||
+            !Number.isSafeInteger(revision) ||
+            revision < 1 ||
+            (content as { revision?: { change?: unknown } } | null)?.revision
+              ?.change !== 'correction')
+        )
+          return { request };
+        const authorize = async () => {
+          try {
+            const actor = await staff.actor(request);
+            requireArea(actor, area as Area);
+            requireRecent(actor, clock());
+            requireRole(actor, actions[action]!);
+            return json({ authorized: true });
+          } catch (error) {
+            if (error instanceof HttpError)
+              return json({ error: { code: error.code } }, error.status);
+            throw error;
+          }
+        };
+        return { request, authorize };
+      } catch (error) {
+        if (error instanceof HttpError)
+          return {
+            request,
+            error: json({ error: { code: error.code } }, error.status),
+          };
+        throw error;
+      }
+    },
     async fetch(request: Request) {
       try {
         return await handle(request);

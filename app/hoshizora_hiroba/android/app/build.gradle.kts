@@ -29,6 +29,17 @@ android {
         versionName = flutter.versionName
     }
 
+    flavorDimensions += "environment"
+    productFlavors {
+        create("preview") {
+            dimension = "environment"
+            applicationIdSuffix = ".preview"
+        }
+        create("distribution") {
+            dimension = "environment"
+        }
+    }
+
     buildTypes {
         release {
             // TODO: Add your own signing config for the release build.
@@ -37,6 +48,12 @@ android {
                 signingConfig = signingConfigs.getByName("debug")
             }
         }
+    }
+}
+
+androidComponents {
+    beforeVariants(selector().withBuildType("release")) { variant ->
+        if (variant.productFlavors.any { it.second == "preview" }) variant.enable = false
     }
 }
 

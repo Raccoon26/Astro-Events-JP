@@ -1,3 +1,4 @@
+import { appeals } from './appeals';
 import {
   type CommunityEnv,
   db,
@@ -84,6 +85,8 @@ async function handle(
     });
   }
   if (path.startsWith('/staff/')) return staff(request, env, url);
+  if (path === '/v1/me/appeals' && env.APPEALS_MODE === 'isolated')
+    return appeals(request, env);
   if (
     path === '/v1/me' ||
     path === '/v1/me/terms' ||

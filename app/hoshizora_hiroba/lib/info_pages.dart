@@ -289,26 +289,80 @@ class ReaderHeading extends StatelessWidget {
   );
 }
 
-class DetailPage extends ConsumerWidget {
+class DetailPage extends ConsumerStatefulWidget {
   const DetailPage(this.kind, this.keyValue, {super.key});
   final ContentKind kind;
   final String keyValue;
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final key = (keyValue, kind == ContentKind.object);
-    final state = ref.watch(detailProvider(key));
+  ConsumerState<DetailPage> createState() => _DetailPageState();
+}
+
+class _DetailPageState extends ConsumerState<DetailPage> {
+  AsyncValue<DetailView>? refreshed;
+  Object? refreshedScope;
+
+  @override
+  void didUpdateWidget(DetailPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.keyValue != oldWidget.keyValue ||
+        widget.kind != oldWidget.kind) {
+      refreshed = null;
+      refreshedScope = null;
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final kind = widget.kind;
+    final key = (widget.keyValue, kind == ContentKind.object);
+    final initial = ref.watch(detailProvider(key));
+    final state = identical(refreshedScope, initial.asData?.value.scope)
+        ? refreshed ?? initial
+        : initial;
     return Column(
       children: [
         ReaderHeading(kind.label, icon: artIcons[kind]!),
         Expanded(
           child: state.when(
-            data: (d) => d.entry.kind != kind
-                ? const Advisory('情報の種類を確認できません')
-                : CurrentView(
-                    until: d.entry.until,
-                    clock: ref.watch(repositoryProvider).now,
-                    child: _DetailBody(d),
-                  ),
+            data: (view) {
+              final d = view.content.detail;
+              if (d.entry.kind != kind) return const Advisory('情報の種類を確認できません');
+              return CurrentView(
+                until: d.entry.until,
+                clock: ref.watch(repositoryProvider).now,
+                child: RefreshIndicator(
+                  onRefresh: () async {
+                    final next = await AsyncValue.guard(() async {
+                      final content = await ref
+                          .read(repositoryProvider)
+                          .visibleDetail(
+                            key.$1,
+                            view.scope,
+                            object: key.$2,
+                            current: view.content,
+                          );
+                      return (scope: view.scope, content: content);
+                    });
+                    if (!mounted ||
+                        key.$1 != widget.keyValue ||
+                        kind != widget.kind) {
+                      return;
+                    }
+                    if (!identical(
+                      view.scope,
+                      ref.read(detailProvider(key)).asData?.value.scope,
+                    )) {
+                      return;
+                    }
+                    setState(() {
+                      refreshedScope = view.scope;
+                      refreshed = next;
+                    });
+                  },
+                  child: _DetailBody(d),
+                ),
+              );
+            },
             loading: () => const Center(
               child: CircularProgressIndicator(semanticsLabel: '詳細を読み込み中'),
             ),
@@ -316,7 +370,13 @@ class DetailPage extends ConsumerWidget {
               padding: const EdgeInsets.all(14),
               child: Advisory(
                 problem(e),
-                retry: () => ref.invalidate(detailProvider(key)),
+                retry: () {
+                  setState(() {
+                    refreshedScope = null;
+                    refreshed = null;
+                  });
+                  ref.invalidate(detailProvider(key));
+                },
                 icon: Icons.info_outline,
               ),
             ),
@@ -334,6 +394,7 @@ class _DetailBody extends StatelessWidget {
   Widget build(BuildContext context) {
     final t = Theme.of(context).textTheme;
     return ListView(
+      physics: const AlwaysScrollableScrollPhysics(),
       padding: const EdgeInsets.fromLTRB(14, 10, 14, 24),
       children: [
         ClipRRect(

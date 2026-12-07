@@ -7,6 +7,7 @@ export interface CommunityEnv {
   STAFF_DIGEST?: string;
   BUDGET?: string;
   OPERATION_GATE?: Fetcher;
+  APPEALS_MODE?: string;
 }
 
 export class HttpError extends Error {

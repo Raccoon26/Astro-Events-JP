@@ -10,6 +10,8 @@ import 'placements.dart';
 import 'store.dart';
 
 typedef Clock = DateTime Function();
+typedef VisibleDetail = ({CatalogDetail detail, PublicRevision? revision});
+typedef DetailView = ({ApiScope scope, VisibleDetail content});
 
 final repositoryProvider = Provider<CatalogRepository>((ref) {
   final repo = CatalogRepository(
@@ -27,7 +29,7 @@ final repositoryProvider = Provider<CatalogRepository>((ref) {
   return repo;
 });
 
-class _LiveCatalogTransport implements ApiTransport {
+class _LiveCatalogTransport implements PublicConditionalTransport {
   final _catalog = r08LocalTransport();
   final _events = FixtureTransport();
 
@@ -38,6 +40,10 @@ class _LiveCatalogTransport implements ApiTransport {
     }
     return _catalog.get(uri);
   }
+
+  @override
+  Future<ApiReply> getPublic(Uri uri, {String? ifNoneMatch}) =>
+      _catalog.getPublic(uri, ifNoneMatch: ifNoneMatch);
 
   @override
   void close() {
@@ -358,10 +364,28 @@ class CatalogRepository {
     }
   }
 
-  Future<CatalogDetail> detail(String key, {bool object = false}) async {
+  Future<CatalogDetail> detail(String key, {bool object = false}) async =>
+      (await visibleDetail(key, ApiScope(), object: object)).detail;
+
+  /// The caller may pass the currently displayed detail for this scope only.
+  Future<VisibleDetail> visibleDetail(
+    String key,
+    ApiScope scope, {
+    bool object = false,
+    VisibleDetail? current,
+  }) async {
     final route = object ? '/v1/objects/${id(key)}' : '/v1/content/${id(key)}';
     try {
-      final data = CatalogDetail.from(await client.read(route));
+      final response = await client.readPublicRevision(
+        route,
+        scope,
+        current: current?.revision,
+      );
+      final payload = response.payload;
+      final data = payload != null
+          ? CatalogDetail.from(payload)
+          : current?.detail ??
+                (throw const FormatException('missing current view'));
       if (data.entry.key != key ||
           (object && data.entry.kind != ContentKind.object)) {
         throw const FormatException('identity');
@@ -377,7 +401,7 @@ class CatalogRepository {
         }
         await _pin(key, data.entry.revision);
       }
-      return data;
+      return (detail: data, revision: response.revision);
     } on ApiFailure catch (e) {
       if (allowSyntheticOffline &&
           (e.issue == ApiIssue.gone || e.issue == ApiIssue.notFound)) {
@@ -496,10 +520,14 @@ class CatalogRepository {
 }
 
 final detailProvider = FutureProvider.autoDispose
-    .family<CatalogDetail, (String, bool)>(
-      (ref, key) =>
-          ref.watch(repositoryProvider).detail(key.$1, object: key.$2),
-    );
+    .family<DetailView, (String, bool)>((ref, key) async {
+      final scope = ApiScope();
+      ref.onDispose(scope.invalidate);
+      final content = await ref
+          .watch(repositoryProvider)
+          .visibleDetail(key.$1, scope, object: key.$2);
+      return (scope: scope, content: content);
+    });
 final eventProvider = FutureProvider.autoDispose.family<EventEntry, String>(
   (ref, key) => ref.watch(repositoryProvider).event(key),
 );

@@ -386,11 +386,18 @@ class AccountSection extends StatelessWidget {
       ),
       'notifications' => NotificationPreference(client),
       'privacy' => AccountPrivacy(client),
-      'help' => const Padding(
+      'help' => ListView(
         padding: EdgeInsets.all(16),
-        child: Text(
-          '投稿を長押しする必要はありません。詳細画面の「報告」から、投稿やコメントの問題を報告できます。写真とアカウントはマイページから管理できます。',
-        ),
+        children: [
+          const Text('詳細画面の「報告」から、投稿やコメントの問題を報告できます。'),
+          TextButton(
+            onPressed: () => showDialog<void>(
+              context: context,
+              builder: (_) => _AppealDialog(client),
+            ),
+            child: const Text('非表示の措置に異議を申し立てる'),
+          ),
+        ],
       ),
       _ => const Center(child: Text('項目が見つかりません。')),
     };
@@ -820,6 +827,101 @@ class AccountPrivacy extends StatelessWidget {
           child: const Text('アカウントを削除する'),
         ),
       ]),
+    ],
+  );
+}
+
+class _AppealDialog extends StatefulWidget {
+  const _AppealDialog(this.client);
+  final CommunityClient client;
+
+  @override
+  State<_AppealDialog> createState() => _AppealDialogState();
+}
+
+class _AppealDialogState extends State<_AppealDialog> {
+  final _reference = TextEditingController();
+  final _reason = TextEditingController();
+  bool _sending = false;
+  String? _validation;
+
+  @override
+  void dispose() {
+    _reference.dispose();
+    _reason.dispose();
+    super.dispose();
+  }
+
+  Future<void> _send() async {
+    final text = _reference.text.trim();
+    final reference = int.tryParse(text);
+    final reason = _reason.text.trim();
+    if (!RegExp(r'^[1-9][0-9]{0,15}$').hasMatch(text) ||
+        reference == null ||
+        reference > 9007199254740991 ||
+        reason.length < 3) {
+      setState(() => _validation = '受付番号と理由を確認してください。');
+      return;
+    }
+    setState(() {
+      _sending = true;
+      _validation = null;
+    });
+    final saved = await perform(
+      context,
+      () => widget.client.write(
+        'POST',
+        '/v1/me/appeals',
+        body: {'report': reference, 'body': reason},
+      ),
+      notice: '異議申し立てを受け付けました。',
+    );
+    if (!mounted) return;
+    if (saved) {
+      Navigator.pop(context);
+    } else {
+      setState(() => _sending = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+    title: const Text('異議申し立て'),
+    content: SingleChildScrollView(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          const Text('ご自身の投稿やコメントが非表示になった場合に申し立てできます。'),
+          TextField(
+            controller: _reference,
+            keyboardType: TextInputType.number,
+            maxLength: 16,
+            enabled: !_sending,
+            decoration: const InputDecoration(labelText: '措置の受付番号'),
+          ),
+          TextField(
+            controller: _reason,
+            minLines: 2,
+            maxLines: 5,
+            maxLength: 2000,
+            enabled: !_sending,
+            decoration: InputDecoration(
+              labelText: '理由',
+              errorText: _validation,
+            ),
+          ),
+        ],
+      ),
+    ),
+    actions: [
+      TextButton(
+        onPressed: _sending ? null : () => Navigator.pop(context),
+        child: const Text('閉じる'),
+      ),
+      FilledButton(
+        onPressed: _sending ? null : _send,
+        child: const Text('提出する'),
+      ),
     ],
   );
 }

@@ -11,7 +11,7 @@ export class D1Meter {
     D1PreparedStatement,
     D1PreparedStatement
   >();
-  constructor(database: D1Database) {
+  constructor(database: D1Database, before?: () => Promise<void>) {
     const record = <T>(result: D1Result<T>) => {
       this.totals.statements++;
       if (
@@ -27,14 +27,17 @@ export class D1Meter {
       const wrapped = {
         bind: (...values: unknown[]) => wrap(statement.bind(...values)),
         all: async <T>() => {
+          if (before) await before();
           this.totals.calls++;
           return record(await statement.all<T>());
         },
         run: async <T>() => {
+          if (before) await before();
           this.totals.calls++;
           return record(await statement.run<T>());
         },
         first: async <T>(column?: string) => {
+          if (before) await before();
           this.totals.calls++;
           const row = record(await statement.all<Record<string, unknown>>())
             .results[0];
@@ -47,6 +50,7 @@ export class D1Meter {
     this.db = {
       prepare: (sql: string) => wrap(database.prepare(sql)),
       batch: async <T>(statements: D1PreparedStatement[]) => {
+        if (before) await before();
         this.totals.calls++;
         const results = await database.batch<T>(
           statements.map((s) => this.originals.get(s) ?? s),

@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { Worker } from 'node:worker_threads';
 import { build } from 'esbuild';
@@ -97,10 +97,17 @@ export async function runtime({
   budget = fixtureBudget(),
   mode = 'isolated',
   operationGate,
+  meterEffectGate,
+  allowAppeals = false,
+  accountMeter = false,
 } = {}) {
   preflight();
   const bundle = await build({
-    entryPoints: ['src/membership/worker.ts'],
+    entryPoints: [
+      accountMeter
+        ? 'app/r09-local/member-meter.ts'
+        : 'src/membership/worker.ts',
+    ],
     bundle: true,
     write: false,
     platform: 'browser',
@@ -109,6 +116,7 @@ export async function runtime({
   const digest = staffKey
     ? createHash('sha256').update(staffKey).digest('hex')
     : '';
+  const meterKey = accountMeter ? randomBytes(32).toString('hex') : undefined;
   const emulator = new Miniflare(
     convertV4MiniflareOptions({
       host: '127.0.0.1',
@@ -122,18 +130,26 @@ export async function runtime({
         IDENTITY: identity,
         IMAGE_DECODER: decoder,
         ...(operationGate ? { OPERATION_GATE: operationGate } : {}),
+        ...(meterEffectGate ? { LOCAL_EFFECT_GATE: meterEffectGate } : {}),
       },
       bindings: {
         COMMUNITY_MODE: mode,
         STAFF_DIGEST: digest,
         BUDGET: JSON.stringify(budget),
+        ...(meterKey ? { LOCAL_METER_KEY: meterKey } : {}),
+        ...(allowAppeals ? { APPEALS_MODE: 'isolated' } : {}),
       },
     }),
   );
   try {
     const db = await emulator.getD1Database('DB');
     await db.batch(schema().map((sql) => db.prepare(sql)));
-    return { emulator, db, bucket: await emulator.getR2Bucket('MEDIA') };
+    return {
+      emulator,
+      db,
+      bucket: await emulator.getR2Bucket('MEDIA'),
+      meterKey,
+    };
   } catch (error) {
     await emulator.dispose();
     throw error;

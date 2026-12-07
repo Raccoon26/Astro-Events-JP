@@ -18,7 +18,7 @@ import {
   type QuarantineItem,
   toAstronomyDraft,
 } from '../ingestion/draft';
-import { catalogAllowance, type Observation } from './budget';
+import { caps, catalogAllowance, type Observation } from './budget';
 import {
   automaticHolds,
   contentId,
@@ -114,28 +114,40 @@ export class AstronomyCatalog {
   private sql(query: string, ...args: unknown[]) {
     return this.db.prepare(query).bind(...args);
   }
-  private async reserve(kind: 'writes' | 'reads', at: number) {
+  private async reserve(kind: keyof typeof caps, at: number) {
+    return (await this.reservation(kind, at)) === 'allowed';
+  }
+
+  private async reservation(kind: keyof typeof caps, at: number) {
     if (
       (await this.sql('SELECT mode FROM r04_identity').first('mode')) !==
       fixture
     )
-      return false;
+      return 'catalog-identity';
     const day = new Date(at).toISOString().slice(0, 10);
     const count = (await this.sql(
-      'SELECT writes,reads FROM r04_usage WHERE day=?',
+      'SELECT writes,reads,protection FROM r04_usage WHERE day=?',
       day,
-    ).first<{ writes: number; reads: number }>()) ?? { writes: 0, reads: 0 };
-    if (!catalogAllowance(this.observe(), count, kind, at)) return false;
+    ).first<Record<keyof typeof caps, number>>()) ?? {
+      writes: 0,
+      reads: 0,
+      protection: 0,
+    };
+    if (count[kind] >= caps[kind]) return 'catalog-quota';
+    if (!catalogAllowance(this.observe(), count, kind, at))
+      return 'catalog-budget';
     const result = await this.sql(
-      `INSERT INTO r04_usage(day,writes,reads) VALUES(?,?,?)
-      ON CONFLICT(day) DO UPDATE SET ${kind}=${kind}+1 WHERE writes=? AND reads=?`,
+      `INSERT INTO r04_usage(day,writes,reads,protection) VALUES(?,?,?,?)
+      ON CONFLICT(day) DO UPDATE SET ${kind}=${kind}+1 WHERE writes=? AND reads=? AND protection=?`,
       day,
       kind === 'writes' ? 1 : 0,
       kind === 'reads' ? 1 : 0,
+      kind === 'protection' ? 1 : 0,
       count.writes,
       count.reads,
+      count.protection,
     ).run();
-    return result.meta.changes === 1;
+    return result.meta.changes === 1 ? 'allowed' : 'catalog-contended';
   }
   /** Administrative fixture setup. A retired (source, version) stays retired. */
   async allowSource(p: SourcePermission) {
@@ -160,7 +172,7 @@ export class AstronomyCatalog {
     if (
       !contentId(id) ||
       !contentId(version) ||
-      !(await this.reserve('writes', this.clock()))
+      !(await this.reserve('protection', this.clock()))
     )
       return false;
     return (
@@ -310,7 +322,15 @@ export class AstronomyCatalog {
   ): Promise<Result> {
     const at = this.clock();
     const d = decodeAstronomyContent(json);
-    if (!d.ok || !(await this.reserve('writes', at)))
+    if (
+      !d.ok ||
+      !(await this.reserve(
+        d.content.revision.change === 'correction' && expected.revision > 0
+          ? 'protection'
+          : 'writes',
+        at,
+      ))
+    )
       return deny('input-or-budget');
     const current = await this.row(d.content.id);
     const capture = current?.capture
@@ -660,7 +680,7 @@ export class AstronomyCatalog {
       !plain(reason, 600) ||
       !plain(check?.excerpt, 1200) ||
       !['withdrawal', 'rights-hold'].includes(action) ||
-      !(await this.reserve('writes', at))
+      !(await this.reserve('protection', at))
     )
       return deny('hold-input');
     const row = await this.row(id),
@@ -825,9 +845,19 @@ export class AstronomyCatalog {
   }
 
   async detail(id: string, channel: 'app' | 'ad-app' = 'app') {
+    return (await this.detailResult(id, channel)).content;
+  }
+  async detailResult(id: string, channel: 'app' | 'ad-app' = 'app') {
     const at = this.clock(),
       now = new Date(at).toISOString();
-    if (!contentId(id) || !(await this.reserve('reads', at))) return null;
+    if (!contentId(id)) return { state: 'missing', content: null } as const;
+    const allowance = await this.reservation('reads', at);
+    if (allowance !== 'allowed')
+      return {
+        state: 'unavailable',
+        content: null,
+        reason: allowance,
+      } as const;
     const row = await this.sql(
       select + ' WHERE h.id=? AND ' + visible,
       id,
@@ -837,7 +867,7 @@ export class AstronomyCatalog {
       at,
     ).first<Row>();
     const g = row && this.verifiedRow(row);
-    return g?.verified
+    const content = g?.verified
       ? this.project(
           g.verified,
           g.extra,
@@ -845,6 +875,7 @@ export class AstronomyCatalog {
           new Date(this.clock()).toISOString(),
         )
       : null;
+    return { state: content ? 'available' : 'missing', content } as const;
   }
   async marker(id: string) {
     const at = this.clock(),

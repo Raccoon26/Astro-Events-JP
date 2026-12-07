@@ -76,6 +76,7 @@ const labels = {
   change: '変更内容',
 };
 const values = {
+  all: '全機能（共通停止）',
   system: 'システム管理者',
   source: '情報源審査',
   science: '科学検証',
@@ -890,8 +891,32 @@ function publishable(key, data) {
   const ad = key === 'ads';
   const editor = element('div');
   const preview = element('div');
+  const quarantine = element('div');
   const day = (delta) => new Date(data.asOf + delta).toISOString().slice(0, 16);
   const edit = (item = {}) => {
+    quarantine.replaceChildren();
+    if (ad && item.id) {
+      const status = element('div');
+      quarantine.append(
+        panel(
+          '画像の検疫',
+          button('検疫状況を確認', async () => {
+            const { items } = await search('ads/creative', {
+              campaign: item.id,
+            });
+            status.replaceChildren(
+              items.length
+                ? table(
+                    items.map((entry) => ({ ...entry, state: '検疫中' })),
+                    ['state', 'width', 'height', 'bytes', 'created'],
+                  )
+                : element('p', '検疫中の画像はありません。'),
+            );
+          }),
+          status,
+        ),
+      );
+    }
     const scopes =
       data.scope
         ?.filter((row) => row.campaign === item.id)
@@ -1040,6 +1065,7 @@ function publishable(key, data) {
       button('新規登録', () => edit(), true),
     ),
     editor,
+    quarantine,
     preview,
   );
   if (ad) {
