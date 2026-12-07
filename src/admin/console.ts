@@ -17,6 +17,7 @@ import {
 import { StaffAuth, type StaffConfig } from './auth';
 import { AdminCatalog } from './catalog';
 import { AdminCommunity } from './community';
+import { type CreativeOptions, quarantineCreative } from './creative';
 import { Placements } from './placements';
 import {
   budgetStatus,
@@ -39,6 +40,7 @@ type Options = {
   eventOverview: unknown;
   fixtureAds: boolean;
   usage: () => UsageObservation | undefined;
+  creative?: CreativeOptions;
 };
 
 const fingerprint = /^[a-f0-9]{64}$/;
@@ -472,6 +474,13 @@ export async function consoleFixture(options: Options) {
     if (path.startsWith('/v1/admin/auth/'))
       return staff.endpoint(request, path.slice('/v1/admin/auth/'.length));
     const actor = await staff.actor(request);
+    if (path === '/v1/admin/ads/creative' && options.creative) {
+      requireArea(actor, 'ads');
+      if (request.method !== 'POST') return reject(405, 'method_not_allowed');
+      requireRecent(actor, clock());
+      if (await stopped('ads')) return reject(503, 'ads_stopped');
+      return quarantineCreative(request, db, actor, clock, options.creative);
+    }
     if (path === '/v1/admin/session' && request.method === 'GET')
       return json({
         id: actor.id,

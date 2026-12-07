@@ -1,3 +1,7 @@
+# DEV-R09R 통합 후속 검증
+
+공통 예산, 검증된 행사 경로, 상세 조건부 GET과 합성 복구를 확장했다. 전체 정산 범위, 용량 상한 초과 복구, 장시간 장애 복구 증거를 확인할 때까지 PR #50은 초안이다. 원격 운영 전환은 보류다. [통합 결과](docs/dev-r09r/README.md) · [비용](docs/dev-r09r/cost.md) · [검증 절차](docs/dev-r09r/validation.md)
+
 # DEV-R09 격리 통합 및 최적화
 
 과학 콘텐츠의 서명 인수부터 공개 읽기와 수동 X 초안까지 검증하고, 커뮤니티 목록의 D1 읽기와 비공개 합성 스냅샷 복구를 개선한다. 운영 전환은 보류다. 실제 계정 비용, 전체 경로의 부하와 CPU, 운영 데이터 복구 및 인증·발송 실증은 별도 게이트로 관리한다. DEV-R02는 READY_FOR_CONTROLLED_TEST를 유지한다. [통합 및 성능](docs/dev-r09/README.md) · [비용](docs/dev-r09/cost.md) · [감사](docs/dev-r09/audit.md) · [제한 실증 계획](docs/dev-r09/controlled-operation.md)

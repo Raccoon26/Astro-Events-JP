@@ -1,6 +1,7 @@
 // ignore_for_file: avoid_relative_lib_imports
 
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 
@@ -20,6 +21,82 @@ class FakeTransport implements ApiTransport {
 }
 
 void main() {
+  test(
+    'visible revalidation sends only the current scoped public validator',
+    () async {
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => server.close(force: true));
+      final firstTag = '"${'a' * 64}"';
+      final newTag = '"${'b' * 64}"';
+      final seen = <String?>[];
+      var revision = 1;
+      var withdrawn = false;
+      var spuriouslyNotModified = false;
+      server.listen((request) async {
+        final incoming = request.headers.value(HttpHeaders.ifNoneMatchHeader);
+        seen.add(incoming);
+        final tag = revision == 1 ? firstTag : newTag;
+        request.response.headers.set('cache-control', 'private, no-store');
+        if (withdrawn) {
+          request.response.statusCode = 410;
+          request.response.write(
+            '{"state":"withdrawn","id":"item","revision":3}',
+          );
+        } else {
+          request.response.headers.set('etag', tag);
+          if (spuriouslyNotModified || incoming == tag) {
+            request.response.statusCode = 304;
+          } else {
+            request.response.write('{"revision":$revision}');
+          }
+        }
+        await request.response.close();
+      });
+      final api = ApiClient(Uri.http('127.0.0.1:${server.port}'));
+      addTearDown(api.close);
+      final scope = ApiScope();
+      const path = '/v1/content/item';
+      final first = await api.readPublicRevision(path, scope);
+      expect(first.payload, {'revision': 1});
+      final unchanged = await api.readPublicRevision(
+        path,
+        scope,
+        current: first.revision,
+      );
+      expect(unchanged.payload, isNull);
+      revision = 2;
+      final changed = await api.readPublicRevision(
+        path,
+        scope,
+        current: unchanged.revision,
+      );
+      expect(changed.payload, {'revision': 2});
+      withdrawn = true;
+      await expectLater(
+        api.readPublicRevision(path, scope, current: changed.revision),
+        throwsA(
+          isA<ApiFailure>().having((e) => e.issue, 'issue', ApiIssue.gone),
+        ),
+      );
+      withdrawn = false;
+      spuriouslyNotModified = true;
+      await expectLater(
+        api.readPublicRevision(path, ApiScope(), current: changed.revision),
+        throwsA(
+          isA<ApiFailure>().having(
+            (e) => e.issue,
+            'issue',
+            ApiIssue.invalidResponse,
+          ),
+        ),
+      );
+      expect(seen, [null, firstTag, firstTag, newTag, null]);
+      await expectLater(
+        api.readPublicRevision('/v1/me', scope),
+        throwsArgumentError,
+      );
+    },
+  );
   test(
     'coalesce only identical authorized GETs while keeping cancellation scoped',
     () async {

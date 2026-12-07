@@ -1,0 +1,374 @@
+import { createHash, randomBytes } from 'node:crypto';
+import { mkdtempSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import { build } from 'esbuild';
+import jpeg from 'jpeg-js';
+import { preflight } from '../../scripts/path-policy.mjs';
+import { isolatedIntegration } from './runtime.mjs';
+
+const { root, localDriveVerified } = preflight();
+if (!localDriveVerified)
+  throw Error('Run only on the existing external-drive checkout');
+const smoke = process.argv.includes('--smoke');
+if (process.argv.slice(2).some((x) => x !== '--smoke'))
+  throw Error('Unsupported soak option');
+const directory = mkdtempSync(path.join(root, 'reports', 'dev-r09r-soak-'));
+const out = (name, value) =>
+  writeFileSync(
+    path.join(directory, name + '.json'),
+    JSON.stringify(value, null, 2),
+  );
+const samples = [];
+const fixture = await isolatedIntegration({
+  all: true,
+  events: true,
+  identity: async () =>
+    Response.json({
+      issuer: 'https://securetoken.google.com/demo-hoshizora-r06',
+      audience: 'demo-hoshizora-r06',
+      uid: 'r09r-soak',
+      email: 'r09r-soak@example.invalid',
+      verified: true,
+      authenticatedAt: Date.now() - 100,
+    }),
+});
+console.log(directory);
+out('environment', {
+  pid: process.pid,
+  mode: smoke ? 'smoke' : 'full',
+  scope: 'detached loopback',
+  started: new Date().toISOString(),
+});
+try {
+  const bundle = await build({
+    entryPoints: ['tests/r09r-event-fixture.ts'],
+    format: 'esm',
+    platform: 'node',
+    bundle: true,
+    write: false,
+  });
+  const { seedLocalEvent } = await import(
+    'data:text/javascript;base64,' +
+      Buffer.from(bundle.outputFiles[0].text).toString('base64')
+  );
+  const seed = await fixture.runEvents('event.soak', (db) =>
+    seedLocalEvent(db, fixture.studio.clock),
+  );
+  if (
+    seed.state !== 'completed' ||
+    (await (await fixture.eventRead()).json()).items[0]?.id !== seed.value.event
+  )
+    throw Error('Verified loopback event unavailable');
+  const session = await fixture.memberFetch(
+    'http://localhost/v1/session/firebase',
+    {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ idToken: 'synthetic-soak-id-token' }),
+    },
+  );
+  if (session.status !== 201) throw Error('Synthetic session unavailable');
+  const auth = { authorization: 'Bearer ' + (await session.json()).access };
+  let nextRenewal = Date.now() + 2_700_000;
+  const member = (pathname) =>
+    fixture.memberFetch('http://localhost' + pathname, { headers: auth });
+  const memberWrite = (pathname, method, body, index) =>
+    fixture.memberFetch('http://localhost' + pathname, {
+      method,
+      headers: {
+        ...auth,
+        'content-type': 'application/json',
+        'idempotency-key': 'r09r-soak-case-' + index,
+      },
+      body: JSON.stringify(body),
+    });
+  const consent = await memberWrite(
+    '/v1/me/terms',
+    'PUT',
+    { version: 'r06-isolated-v1', terms: true, privacy: true },
+    0,
+  );
+  if (!consent.ok) throw Error('Synthetic member consent failed');
+  const created = await memberWrite(
+    '/v1/posts',
+    'POST',
+    {
+      kind: 'board',
+      board: 'observation',
+      title: '合成観望メモ',
+      body: 'ローカル試験用の投稿です',
+    },
+    1,
+  );
+  if (!created.ok)
+    throw Error(
+      'Synthetic post setup failed: ' +
+        created.status +
+        ' ' +
+        (await created.text()),
+    );
+  const post = '/v1/posts/' + (await created.json()).id;
+  const rgba = (width, height) =>
+    jpeg.encode(
+      { data: Buffer.alloc(width * height * 4, 64), width, height },
+      85,
+    ).data;
+  const full = rgba(64, 32),
+    thumbnail = rgba(16, 8);
+  const length = Buffer.alloc(4);
+  length.writeUInt32BE(full.length);
+  const image = Buffer.concat([length, full, thumbnail]);
+  const upload = (index) =>
+    fixture.memberFetch('http://localhost/v1/uploads/gallery', {
+      method: 'POST',
+      headers: {
+        ...auth,
+        'content-type': 'application/octet-stream',
+        'idempotency-key': 'soak-image.' + index,
+      },
+      body: image,
+    });
+  const studioDb = fixture.studio.db;
+  await studioDb
+    .prepare(
+      "INSERT INTO r08_staff VALUES('soak-operator','Fixture','system','fixture-credential','fixture-public',0,1)",
+    )
+    .run();
+  let operatorSession;
+  const renewOperator = async () => {
+    operatorSession = randomBytes(32).toString('hex');
+    const now = Date.now();
+    await studioDb.batch([
+      studioDb.prepare("DELETE FROM r08_session WHERE actor='soak-operator'"),
+      studioDb
+        .prepare("INSERT INTO r08_session VALUES(?,'soak-operator',?,?)")
+        .bind(
+          createHash('sha256').update(operatorSession).digest('hex'),
+          now,
+          now + 900_000,
+        ),
+    ]);
+    return now + 600_000;
+  };
+  let nextOperatorRenewal = await renewOperator();
+  let etag;
+  const scenarios = [
+    ['member', () => member('/v1/me')],
+    ['board', () => member('/v1/posts')],
+    ['gallery', () => member('/v1/posts?kind=gallery')],
+    ['comments', () => member(post + '/comments')],
+    [
+      'placements',
+      () => fixture.fetch(new Request(fixture.origin + '/v1/placements')),
+    ],
+    ['search', () => member('/v1/posts?q=' + encodeURIComponent('合成'))],
+    [
+      'read',
+      async () => {
+        const url = 'https://synthetic.invalid/v1/content/r07-news';
+        const response = await fixture.read(
+          new Request(url, { headers: etag ? { 'if-none-match': etag } : {} }),
+        );
+        if (response.status === 200) etag = response.headers.get('etag');
+        return response;
+      },
+    ],
+    ['thread', () => member(post)],
+    ['saved', () => member('/v1/posts?saved=1')],
+    ['events', () => fixture.eventRead()],
+    [
+      'admin',
+      () =>
+        fixture.fetch(
+          new Request(fixture.origin + '/v1/admin/dashboard', {
+            headers: { cookie: 'astro_r08_staff=' + operatorSession },
+          }),
+        ),
+    ],
+  ];
+  const periodic = [
+    [
+      'draft',
+      (key) =>
+        fixture.runDelivery('soak-draft.' + key, () =>
+          fixture.studio.studio.prepare('r07-news', 'x'),
+        ),
+    ],
+    ['upload', upload],
+  ];
+  let seq = 0;
+  for (const phase of [
+    {
+      name: 'normal',
+      durationMs: smoke ? 5000 : 3_600_000,
+      concurrency: 1,
+      intervalMs: smoke ? 200 : 3000,
+    },
+    {
+      name: 'peak',
+      durationMs: smoke ? 5000 : 900_000,
+      concurrency: 4,
+      intervalMs: smoke ? 200 : 1200,
+    },
+    {
+      name: 'recovery',
+      durationMs: smoke ? 2000 : 120_000,
+      concurrency: 1,
+      intervalMs: smoke ? 200 : 2500,
+    },
+  ]) {
+    const result = {
+      phase,
+      status: {},
+      paths: {},
+      failures: {},
+      samples: 0,
+      bytes: 0,
+      latencies: [],
+      processObservations: [],
+    };
+    const started = performance.now(),
+      cpu = process.cpuUsage();
+    let nextCheckpoint = started + 60_000;
+    if (phase.name === 'recovery') {
+      const failed = await fixture
+        .runDelivery('soak-injected-fault', () => {
+          throw Error('Controlled transient sink fault');
+        })
+        .catch((error) => error.message);
+      if (failed !== 'Controlled transient sink fault')
+        throw Error('Fault was not isolated');
+      const replay = await fixture.runDelivery('soak-injected-fault', () => {
+        throw Error('Repeated uncertain operation');
+      });
+      if (replay.state !== 'duplicate')
+        throw Error('Uncertain delivery replayed');
+    }
+    while (performance.now() - started < phase.durationMs) {
+      const pollStarted = performance.now();
+      if (Date.now() >= nextRenewal) {
+        const renewed = await fixture.memberFetch(
+          'http://localhost/v1/session/refresh',
+          { method: 'POST', headers: auth },
+        );
+        if (!renewed.ok) throw Error('Loopback session renewal failed');
+        auth.authorization = 'Bearer ' + (await renewed.json()).access;
+        nextRenewal = Date.now() + 2_700_000;
+      }
+      if (Date.now() >= nextOperatorRenewal)
+        nextOperatorRenewal = await renewOperator();
+      await Promise.all(
+        Array.from({ length: phase.concurrency }, async () => {
+          const index = seq++;
+          const [name, run] =
+            index % (smoke ? 5 : 100) === 0
+              ? periodic[
+                  Math.floor(index / (smoke ? 5 : 100)) % periodic.length
+                ]
+              : scenarios[index % scenarios.length];
+          const first = performance.now();
+          let status;
+          try {
+            const response = await run(index);
+            if (response instanceof Response) {
+              const body = Buffer.from(await response.arrayBuffer());
+              result.bytes += body.byteLength;
+              const code =
+                response.status >= 400 &&
+                response.headers
+                  .get('content-type')
+                  ?.includes('application/json')
+                  ? JSON.parse(body.toString()).error?.code
+                  : undefined;
+              status =
+                response.status === 304
+                  ? 'notModified'
+                  : response.ok
+                    ? 'ok'
+                    : code === 'integration_contended'
+                      ? 'contended'
+                      : response.status === 429 ||
+                          /limit|budget|quota/u.test(code ?? '')
+                        ? 'limited'
+                        : 'http-' + response.status;
+            } else {
+              status =
+                response.state === 'completed'
+                  ? 'ok'
+                  : response.state === 'limited'
+                    ? 'limited'
+                    : response.state;
+            }
+          } catch (error) {
+            status = error?.message === 'STUDIO_BUDGET' ? 'limited' : 'error';
+            const type = /^[A-Za-z0-9_]{1,48}$/.test(error?.name)
+              ? error.name
+              : 'unknown';
+            result.failures[name + ':' + type] =
+              (result.failures[name + ':' + type] ?? 0) + 1;
+          }
+          result.latencies.push(performance.now() - first);
+          result.samples++;
+          result.status[status] = (result.status[status] ?? 0) + 1;
+          result.paths[name] ??= {};
+          result.paths[name][status] = (result.paths[name][status] ?? 0) + 1;
+        }),
+      );
+      if (performance.now() >= nextCheckpoint) {
+        result.processObservations.push({
+          elapsedMs: performance.now() - started,
+          rssBytes: process.memoryUsage.rss(),
+          handles: process.getActiveResourcesInfo().length,
+        });
+        out('progress', {
+          completed: samples,
+          active: { ...result, latencies: undefined },
+        });
+        nextCheckpoint += 60_000;
+      }
+      if (process.memoryUsage.rss() > 850 * 1024 * 1024)
+        throw Error('Local soak memory boundary');
+      const pause = Math.min(
+        phase.intervalMs - (performance.now() - pollStarted),
+        phase.durationMs - (performance.now() - started),
+      );
+      if (pause > 0) await delay(pause);
+    }
+    const sorted = result.latencies.sort((a, b) => a - b);
+    const elapsedMs = performance.now() - started;
+    samples.push({
+      ...result,
+      latencies: undefined,
+      elapsedMs,
+      successfulPerSecond:
+        (((result.status.ok ?? 0) + (result.status.notModified ?? 0)) * 1000) /
+        elapsedMs,
+      latencyMs: [0.5, 0.95, 0.99, 1].map(
+        (p) => sorted[Math.ceil(p * sorted.length) - 1],
+      ),
+      nodeCpuUs: process.cpuUsage(cpu),
+      rssBytes: process.memoryUsage.rss(),
+    });
+    out('result', {
+      mode: 'local synthetic integration, no external operations',
+      smoke,
+      samples,
+      receipts: (
+        await fixture.studio.db
+          .prepare(
+            `SELECT outcome,COUNT(*) AS n,COUNT(actual) AS metered,
+              SUM(json_extract(actual,'$.d1Reads')) AS reads,SUM(json_extract(actual,'$.d1Writes')) AS writes,
+              SUM(json_extract(actual,'$.r2A')) AS r2A,SUM(json_extract(actual,'$.r2B')) AS r2B,
+              SUM(json_extract(actual,'$.r2Bytes')) AS r2Bytes FROM r09_receipt GROUP BY outcome`,
+          )
+          .all()
+      ).results,
+      notes:
+        'D1 accounting includes metered local bindings and the isolated member worker. R2 counters cover member requests. Elapsed and Node CPU are not Cloudflare telemetry.',
+    });
+    console.log(JSON.stringify(samples.at(-1)));
+  }
+} finally {
+  await fixture.close();
+}

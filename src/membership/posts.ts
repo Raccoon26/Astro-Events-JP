@@ -197,9 +197,10 @@ export async function listPosts(
     db(
       env,
       `SELECT ${projection} FROM ${from} WHERE ${postVisibility}
-      AND p.id IN (SELECT value FROM json_each(?2)) AND (?3='' OR instr(p.search,?3)>0)
-      AND (?4='' OR EXISTS(SELECT 1 FROM tags WHERE post=p.id AND normalized=?4))
-      AND (?5=0 OR EXISTS(SELECT 1 FROM saved s WHERE s.member=?1 AND s.kind='post' AND s.target=CAST(p.id AS TEXT)))
+      AND p.id IN (SELECT k.value FROM json_each(?2) k
+        WHERE (?4='' OR EXISTS(SELECT 1 FROM tags WHERE post=k.value AND normalized=?4))
+        AND (?5=0 OR EXISTS(SELECT 1 FROM saved s WHERE s.member=?1 AND s.kind='post' AND s.target=CAST(k.value AS TEXT))))
+      AND (?3='' OR instr(p.search,?3)>0)
       ORDER BY ${byPopularity ? 'p.score DESC,p.id DESC' : 'p.id DESC'} LIMIT ?6`,
       viewer,
       JSON.stringify(keys.map((item) => item.id)),

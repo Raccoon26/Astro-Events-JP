@@ -8,7 +8,9 @@ import { meterD1 } from '../../scripts/d1-meter.mjs';
 import { preflight } from '../../scripts/path-policy.mjs';
 import { runtime } from '../r06-local/runtime.mjs';
 
-const baseline = '3175337ff18dd3fa140df11925c2af1488b9c6e9';
+const baseline = process.argv.includes('--r09-baseline')
+  ? '1d78646867938f7846531a3208ce2e5d49a3e211'
+  : '3175337ff18dd3fa140df11925c2af1488b9c6e9';
 const source = 'src/membership/posts.ts';
 const owner = '10000000-0000-4000-8000-000000000001';
 const viewer = '10000000-0000-4000-8000-000000000002';

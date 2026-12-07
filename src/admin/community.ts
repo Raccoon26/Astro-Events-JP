@@ -10,6 +10,7 @@ export const moderationSchema = [
     id INTEGER PRIMARY KEY, report INTEGER NOT NULL REFERENCES reports(id),
     body TEXT NOT NULL, state TEXT NOT NULL, actor TEXT NOT NULL, changed INTEGER NOT NULL
   )`,
+  'CREATE INDEX r08_appeal_actor ON r08_appeal(report,actor,id DESC)',
   `CREATE TABLE r08_delete_review (
     report INTEGER PRIMARY KEY REFERENCES reports(id), requester TEXT NOT NULL,
     expected INTEGER NOT NULL, expires INTEGER NOT NULL

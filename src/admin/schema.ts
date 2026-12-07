@@ -59,6 +59,11 @@ export const adminSchema = [
     dimension TEXT NOT NULL CHECK(dimension IN ('category','prefecture','region')),
     value TEXT NOT NULL, PRIMARY KEY(campaign,dimension,value)
   ) WITHOUT ROWID`,
+  `CREATE TABLE r08_creative (
+    id TEXT PRIMARY KEY,campaign TEXT NOT NULL REFERENCES r08_campaign(id),
+    digest TEXT NOT NULL,width INTEGER NOT NULL,height INTEGER NOT NULL,bytes INTEGER NOT NULL,
+    actor TEXT NOT NULL REFERENCES r08_staff(id),created INTEGER NOT NULL,UNIQUE(campaign,digest)
+  )`,
   `CREATE TABLE r08_announcement (
     id TEXT PRIMARY KEY, kind TEXT NOT NULL, title TEXT NOT NULL, body TEXT NOT NULL,
     starts INTEGER NOT NULL, ends INTEGER NOT NULL CHECK(ends>starts),

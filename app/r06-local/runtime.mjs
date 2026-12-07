@@ -97,10 +97,16 @@ export async function runtime({
   budget = fixtureBudget(),
   mode = 'isolated',
   operationGate,
+  allowAppeals = false,
+  accountMeter = false,
 } = {}) {
   preflight();
   const bundle = await build({
-    entryPoints: ['src/membership/worker.ts'],
+    entryPoints: [
+      accountMeter
+        ? 'app/r09-local/member-meter.ts'
+        : 'src/membership/worker.ts',
+    ],
     bundle: true,
     write: false,
     platform: 'browser',
@@ -127,6 +133,7 @@ export async function runtime({
         COMMUNITY_MODE: mode,
         STAFF_DIGEST: digest,
         BUDGET: JSON.stringify(budget),
+        ...(allowAppeals ? { APPEALS_MODE: 'isolated' } : {}),
       },
     }),
   );

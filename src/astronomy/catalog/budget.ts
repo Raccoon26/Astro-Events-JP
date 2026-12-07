@@ -13,7 +13,13 @@ const write = {
   writes: 300,
   databaseBytes: 200_000,
 };
-const read = { ...STRUCTURAL, reads: 600, writes: 3, databaseBytes: 2048 };
+export const catalogReadCost = {
+  ...STRUCTURAL,
+  reads: 600,
+  writes: 3,
+  databaseBytes: 2048,
+};
+const read = catalogReadCost;
 
 export function catalogAllowance(
   evidence: AccountObservation | null,

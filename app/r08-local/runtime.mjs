@@ -2,7 +2,10 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { build } from 'esbuild';
 import { preflight } from '../../scripts/path-policy.mjs';
-import { runtime as membershipFixture } from '../r06-local/runtime.mjs';
+import {
+  jpegVerifier,
+  runtime as membershipFixture,
+} from '../r06-local/runtime.mjs';
 import { isolatedStudio } from '../r07-local/miniflare.mjs';
 
 let bundle;
@@ -16,6 +19,11 @@ export async function isolatedAdmin({
   sources,
   identity = () => new Response(null, { status: 404 }),
   admitMemberOperation,
+  bindDatabase = (db) => db,
+  bindImageBucket = (bucket) => bucket,
+  allowAppeals = false,
+  allowCreative = false,
+  accountMeter = false,
 } = {}) {
   preflight();
   if (!Number.isSafeInteger(port) || port < 1024 || port > 65535)
@@ -34,12 +42,14 @@ export async function isolatedAdmin({
       ),
   );
   const { consoleFixture, moderationSchema, limits } = await bundle;
-  const studio = await isolatedStudio(all);
+  const studio = await isolatedStudio(all, bindDatabase);
   let membership;
   try {
     let admin;
     membership = await membershipFixture({
       identity,
+      allowAppeals,
+      accountMeter,
       operationGate: async (request) => {
         const lane = new URL(request.url).pathname.slice(1);
         if (
@@ -70,8 +80,8 @@ export async function isolatedAdmin({
         reserved: { ...zero, d1Reads: 784_800, d1Writes: 63_280 },
       }));
     admin = await consoleFixture({
-      db: studio.db,
-      membership: membership.db,
+      db: bindDatabase(studio.db),
+      membership: bindDatabase(membership.db),
       catalog: studio.catalog,
       studio: studio.studio,
       delivery: studio.delivery,
@@ -84,6 +94,14 @@ export async function isolatedAdmin({
       clock,
       fixtureAds,
       usage: observation,
+      ...(allowCreative
+        ? {
+            creative: {
+              bucket: bindImageBucket(membership.bucket),
+              decode: jpegVerifier(),
+            },
+          }
+        : {}),
       sources:
         sources ??
         ['sources', 'vtubers'].flatMap((name) =>

@@ -1,6 +1,16 @@
-import { createHash, randomUUID } from 'node:crypto';
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { randomUUID } from 'node:crypto';
 import { build } from 'esbuild';
+import { meterD1 } from '../../scripts/d1-meter.mjs';
 import { isolatedAdmin } from '../r08-local/runtime.mjs';
+import { eventDatabase } from './events.mjs';
+import {
+  asResponse,
+  routeAccount,
+  runWork,
+  workBarrier,
+  workCosts,
+} from './work.mjs';
 
 let bundle;
 
@@ -10,10 +20,11 @@ async function modules() {
       contents: `export { IntegrationBudget, budgetSchema } from './src/integration/budget';
         export { astronomyRead } from './src/astronomy/catalog/api';
         export { ScienceQuarantine, scienceQuarantineCost } from './src/astronomy/ingestion/quarantine';
-        export { communityWriteRows } from './src/membership/media';
         export { syntheticReferenceProfile } from './src/astronomy/ingestion/sources';
         export { openCapture } from './src/unattended/envelope';
         export { IsolatedCollectionStore } from './src/unattended/store';
+        export { VerificationStore } from './src/verification/store';
+        export { NotificationStore, PostStore } from './src/notification-management-api';
         export { limits } from './src/admin/policy';`,
       resolveDir: process.cwd(),
     },
@@ -34,34 +45,49 @@ async function modules() {
 /** Intentionally has no listener, provider credentials, or production bindings. */
 export async function isolatedIntegration(options = {}) {
   const m = await modules();
-  let budget;
+  const barrier = workBarrier();
+  const observed = new AsyncLocalStorage();
+  const bindDatabase = (db) => {
+    const target = () => {
+      const current = observed.getStore();
+      if (!current) return db;
+      if (!current.databases.has(db)) current.databases.set(db, meterD1(db));
+      return current.databases.get(db).db;
+    };
+    return {
+      prepare: (sql) => target().prepare(sql),
+      batch: (statements) => target().batch(statements),
+    };
+  };
+  const bindImageBucket = (bucket) => ({
+    async put(key, data, options) {
+      const current = observed.getStore();
+      if (current) current.r2 ??= { r2A: 0, r2Bytes: 0 };
+      if (current) current.r2.r2A++;
+      const result = await bucket.put(key, data, options);
+      if (current && result) current.r2.r2Bytes += data.byteLength;
+      return result;
+    },
+    delete: (key) => bucket.delete(key),
+  });
   const admin = await isolatedAdmin({
     ...options,
     all: options.all ?? false,
-    admitMemberOperation: async (lane) => {
-      const cost =
-        lane === 'photo-upload'
-          ? {
-              workerRequests: 1,
-              d1Reads: 1500,
-              d1Writes: 120,
-              r2A: 4,
-              r2Bytes: 900000,
-            }
-          : { workerRequests: 1, d1Reads: 600, d1Writes: m.communityWriteRows };
-      const result =
-        budget &&
-        (await budget.reserve('member.' + randomUUID(), 'member', cost));
-      return result?.state === 'reserved';
-    },
+    bindDatabase,
+    bindImageBucket,
+    allowAppeals: true,
+    allowCreative: true,
+    accountMeter: true,
   });
   const { db, clock, catalog } = admin.studio;
+  let events;
   try {
+    if (options.events) events = await eventDatabase();
     await db.batch(m.budgetSchema.map((query) => db.prepare(query)));
     const zero = Object.fromEntries(
       Object.keys(m.limits).map((key) => [key, 0]),
     );
-    budget = new m.IntegrationBudget(
+    const budget = new m.IntegrationBudget(
       db,
       options.usage ??
         (() => ({
@@ -72,47 +98,273 @@ export async function isolatedIntegration(options = {}) {
         })),
       clock,
     );
-    const intake = new m.IsolatedCollectionStore(db);
-    const quarantine = new m.ScienceQuarantine(db, clock);
-    const read = (request) => m.astronomyRead(request, catalog);
+    const intake = new m.IsolatedCollectionStore(bindDatabase(db));
+    const quarantine = new m.ScienceQuarantine(bindDatabase(db), clock);
+    const account = (
+      lane,
+      cost,
+      op,
+      id = lane + '.' + randomUUID(),
+      measure = true,
+      includedCatalogRead = false,
+    ) => {
+      const scope = { databases: new Map(), r2: undefined };
+      const actual = measure
+        ? () => {
+            let d1Reads = 0,
+              d1Writes = 0;
+            for (const { usage } of scope.databases.values()) {
+              d1Reads += usage.rowsRead;
+              d1Writes += usage.rowsWritten;
+            }
+            return { workerRequests: 1, d1Reads, d1Writes, ...scope.r2 };
+          }
+        : undefined;
+      return runWork(budget, lane, cost, () => observed.run(scope, op), {
+        id,
+        actual,
+        includedCatalogRead,
+      });
+    };
+    const run = (...work) => barrier.run(() => account(...work));
+    const read = async (request) =>
+      asResponse(
+        await run(
+          'science',
+          workCosts.read,
+          () => m.astronomyRead(request, catalog),
+          undefined,
+          true,
+          request.method === 'GET',
+        ),
+      );
+    const fetch = async (request) => {
+      const [lane, cost] = routeAccount(request, 'admin');
+      return asResponse(
+        await run(
+          lane,
+          cost,
+          () => admin.fetch(request),
+          undefined,
+          true,
+          lane === 'science' && request.method === 'GET',
+        ),
+      );
+    };
+    const host = admin.membership.emulator;
+    const memberFetch = async (input, init) => {
+      const request = new Request(input, init);
+      const [lane, cost] = routeAccount(request, 'member');
+      let actual;
+      return asResponse(
+        await barrier.run(() =>
+          runWork(
+            budget,
+            lane,
+            cost,
+            async () => {
+              const reply = await host.dispatchFetch(request.url, {
+                method: request.method,
+                headers: Object.fromEntries(request.headers),
+                ...(request.body ? { body: request.body, duplex: 'half' } : {}),
+              });
+              const headers = new Headers(reply.headers);
+              const receipt = headers.get('x-astro-isolated-usage');
+              if (receipt) actual = JSON.parse(receipt);
+              headers.delete('x-astro-isolated-usage');
+              return new Response(reply.body, {
+                status: reply.status,
+                headers,
+              });
+            },
+            { id: lane + '.' + randomUUID(), actual: () => actual },
+          ),
+        ),
+      );
+    };
+    const eventDelivery = (id, usage, operation) => {
+      if (!events) return Promise.resolve({ state: 'unavailable' });
+      return run(
+        'events',
+        workCosts.eventDelivery,
+        async () => {
+          const db = bindDatabase(events.db);
+          const local = { enabled: true, localOnly: true, clock };
+          const store = new m.NotificationStore(db, {
+            ...local,
+            mode: 'simulation',
+            chatId: '10001',
+            userIds: ['20001'],
+          });
+          return operation(db, local, store, usage);
+        },
+        id,
+      );
+    };
     return {
       ...admin,
+      ...(events ? { events } : {}),
       budget,
       read,
-      async receiveScience({ wire, keys, target, observation, signal }) {
-        if (await admin.stopped('science-collection'))
-          return { state: 'stopped' };
-        const opened = await m.openCapture(wire, keys, clock());
-        if (opened?.capture.lane !== 'astronomy')
-          return { state: 'intake-held' };
-        const id = opened.capture.id;
-        const key = createHash('sha256')
-          .update(id + ':' + opened.bodyHash)
-          .digest('hex');
-        const cost = m.scienceQuarantineCost;
-        const admission = await budget.reserve('capture.' + key, 'science', {
-          workerRequests: cost.requests,
-          d1Reads: cost.reads + 50,
-          d1Writes: cost.writes + 10,
-          d1Bytes: cost.databaseBytes + 320 * 1024,
-        });
-        if (!['reserved', 'duplicate'].includes(admission.state))
-          return admission;
-        const received = await intake.receive(wire, keys, clock());
-        if (received !== 'accepted' && received !== 'duplicate')
-          return { state: 'intake-held', received };
-        if (await admin.stopped('science-collection'))
-          return { state: 'stopped' };
-        return quarantine.consume(
+      fetch,
+      memberFetch,
+      membership: {
+        ...admin.membership,
+        emulator: { dispatchFetch: memberFetch },
+      },
+      runEvents: (id, op) =>
+        run(
+          'events',
+          workCosts.events,
+          async () => {
+            if (await admin.stopped('event-collection'))
+              return { state: 'stopped' };
+            return op(events && bindDatabase(events.db));
+          },
           id,
-          { ...target, profile: m.syntheticReferenceProfile },
-          observation,
-          signal,
+          Boolean(events),
+        ),
+      async eventRead() {
+        if (!events) return new Response(null, { status: 404 });
+        return asResponse(
+          await run('events', workCosts.eventRead, async () => {
+            const db = bindDatabase(events.db);
+            const verification = new m.VerificationStore(db, {
+              enabled: true,
+              localOnly: true,
+              clock,
+            });
+            const rows = await db
+              .prepare(
+                `SELECT e.stable_event_id AS id
+               FROM events e JOIN sources s ON s.source_id=e.source_id
+               WHERE s.state='active' AND e.verification_status='Verified'
+                 AND e.status='scheduled' AND e.start_datetime>=?
+               ORDER BY e.start_datetime,e.stable_event_id LIMIT 12`,
+              )
+              .bind(new Date(clock()).toISOString())
+              .all();
+            const items = [];
+            for (const { id } of rows.results) {
+              const verified = await verification.verified(id);
+              if (verified)
+                items.push({
+                  id,
+                  title: verified.title,
+                  starts: verified.startDatetime,
+                });
+            }
+            return Response.json(
+              { items },
+              { headers: { 'cache-control': 'private, no-store' } },
+            );
+          }),
         );
       },
+      runDelivery: (id, op) => run('delivery', workCosts.delivery, op, id),
+      prepareEventDelivery: (id, eventId, usage, cursor = 0) =>
+        eventDelivery(id, usage, async (db, local, store) => {
+          if (await admin.stopped('telegram')) return { state: 'stopped' };
+          const posts = new m.PostStore(db, local);
+          const saved = await posts.save(eventId, 'observation', usage);
+          const postId = saved.delivery.metadata.post.id;
+          const { sourceId, fingerprint, eventRevision, decisionId } = (
+            await store.preview(postId)
+          ).delivery.metadata;
+          return store.enqueue(
+            postId,
+            usage,
+            { sourceId, fingerprint, revision: eventRevision, decisionId },
+            cursor,
+          );
+        }),
+      dispatchEvent: (id, deliveryId, usage) =>
+        eventDelivery(id, usage, async (_db, _local, store) => {
+          if (await admin.stopped('telegram')) return { state: 'stopped' };
+          const claim = await store.claim(deliveryId, usage);
+          return claim
+            ? store.dispatch(
+                deliveryId,
+                claim.owner,
+                admin.studio.simulator,
+                usage,
+              )
+            : { state: 'held' };
+        }),
+      reconcileEventIssue: (id, deliveryId, usage) =>
+        eventDelivery(id, usage, (_db, _local, store) =>
+          store.reconcileIssue(deliveryId, admin.studio.simulator, usage),
+        ),
+      checkpoint: (op) =>
+        barrier.exclusive(async () => {
+          let actual;
+          const result = await runWork(
+            budget,
+            'backup',
+            workCosts.backup,
+            () =>
+              op((record) => {
+                actual = record;
+              }),
+            { actual: () => actual },
+          );
+          if (result.state !== 'completed')
+            throw Error('Fixture backup budget ' + result.state);
+          return result.value;
+        }),
+      recoveryAdmission: async (cost, op) => {
+        const result = await run(
+          'protection',
+          cost,
+          op,
+          'restore.' + randomUUID(),
+          false,
+        );
+        if (result.state !== 'completed')
+          throw Error('Fixture restore budget ' + result.state);
+        return result.value;
+      },
+      async close() {
+        await Promise.all([admin.close(), events?.close()]);
+      },
+      receiveScience: (input) =>
+        barrier.run(async () => {
+          const { wire, keys, target, observation, signal } = input;
+          if (await admin.stopped('science-collection'))
+            return { state: 'stopped' };
+          const opened = await m.openCapture(wire, keys, clock());
+          if (opened?.capture.lane !== 'astronomy')
+            return { state: 'intake-held' };
+          const cost = m.scienceQuarantineCost;
+          // Charge each physical attempt. The verified capture ID remains the
+          // idempotency key for the intake and quarantine writes.
+          const accounted = await account(
+            'science',
+            {
+              workerRequests: cost.requests,
+              d1Reads: cost.reads + 50,
+              d1Writes: cost.writes + 10,
+              d1Bytes: cost.databaseBytes + 320 * 1024,
+            },
+            async () => {
+              const received = await intake.receive(wire, keys, clock());
+              if (received !== 'accepted' && received !== 'duplicate')
+                return { state: 'intake-held', received };
+              if (await admin.stopped('science-collection'))
+                return { state: 'stopped' };
+              return quarantine.consume(
+                opened.capture.id,
+                { ...target, profile: m.syntheticReferenceProfile },
+                observation,
+                signal,
+              );
+            },
+          );
+          return accounted.state === 'completed' ? accounted.value : accounted;
+        }),
     };
   } catch (error) {
-    await admin.close();
+    await Promise.allSettled([admin.close(), events?.close()]);
     throw error;
   }
 }

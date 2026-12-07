@@ -243,6 +243,9 @@ describe('isolated DEV-R09 connections', () => {
         rights('app', 'republish'),
         rights('x', 'link'),
         rights('x', 'republish'),
+        rights('telegram', 'link'),
+        rights('telegram', 'republish'),
+        rights('source-link', 'link'),
       ],
     };
     expect(
@@ -295,6 +298,79 @@ describe('isolated DEV-R09 connections', () => {
     const x = await fixture.studio.studio.prepare(id, 'x');
     expect(x?.id).toMatch(/^[0-9a-f]{64}$/);
     expect(await fixture.studio.studio.prepare(id, 'x')).toEqual(x);
+  }, 20_000);
+
+  it('publishes only synthetic receipts from the same signed science intake', async () => {
+    const { studio, delivery, simulator, db } = fixture.studio;
+    const telegram = await studio.prepare(id, 'telegram');
+    expect(telegram?.state).toBe('draft');
+    expect(
+      await studio.approve(
+        telegram.id,
+        telegram.fingerprint,
+        'r09r-editor',
+        true,
+      ),
+    ).toBe(true);
+    const { contentKinds } = await import('../src/astronomy/contracts');
+    await delivery.preferences(
+      'r09r-reader',
+      '1100',
+      {
+        enabled: true,
+        timeZone: 'Asia/Tokyo',
+        revision: 1,
+        quietHours: { startLocal: '22:00', endLocal: '07:00' },
+        dailyAt: '07:30',
+        weeklyAt: '09:00',
+        weeklyDay: 1,
+        minimumImportance: 0,
+        categories: Object.fromEntries(
+          contentKinds.map((kind) => [
+            kind,
+            kind === 'news' ? 'immediate' : 'off',
+          ]),
+        ),
+      },
+      0,
+    );
+    expect(await delivery.schedule('r09r-reader', telegram.id)).not.toBeNull();
+    const batch = await delivery.assemble('r09r-reader');
+    const [copy, management] = batch.parts;
+    expect(copy.part).toBe('copy');
+    expect(management.part).toBe('management');
+    expect(
+      await fixture.runDelivery('r09r-science-copy', () =>
+        delivery.dispatch(copy.id, simulator),
+      ),
+    ).toMatchObject({ state: 'completed', value: { state: 'sent' } });
+    simulator.faults.push(() => ({ status: 503, body: {} }));
+    expect(
+      await fixture.runDelivery('r09r-science-manage', () =>
+        delivery.dispatch(management.id, simulator),
+      ),
+    ).toMatchObject({ state: 'completed', value: { state: 'uncertain' } });
+    expect(
+      await fixture.runDelivery('r09r-science-manage', () =>
+        delivery.dispatch(management.id, simulator),
+      ),
+    ).toEqual({ state: 'duplicate' });
+    expect(
+      await db
+        .prepare(
+          "SELECT outcome FROM r09_receipt WHERE id='r09r-science-manage'",
+        )
+        .first('outcome'),
+    ).toBe('uncertain');
+    const x = await studio.prepare(id, 'x');
+    expect(await studio.approve(x.id, x.fingerprint, 'r09r-editor', true)).toBe(
+      true,
+    );
+    expect(
+      await fixture.runDelivery('r09r-manual-x', () =>
+        studio.recordPosted(x.id, x.fingerprint, 'r09r-editor', null),
+      ),
+    ).toMatchObject({ state: 'completed', value: { postedAt: now } });
   }, 20_000);
 
   it('exports and restores a detached D1 and private R2 fixture with revoked authority', async () => {

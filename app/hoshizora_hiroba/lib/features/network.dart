@@ -46,12 +46,34 @@ class ApiScope {
   void invalidate() => _generation++;
 }
 
+class PublicRevision {
+  const PublicRevision._(
+    this._owner,
+    this._uri,
+    this._scope,
+    this._generation,
+    this._tag,
+  );
+  final ApiClient _owner;
+  final Uri _uri;
+  final ApiScope _scope;
+  final int _generation;
+  final String _tag;
+}
+
 class ApiReply {
-  const ApiReply(this.status, this.body, {this.retryAfter, this.requestId});
+  const ApiReply(
+    this.status,
+    this.body, {
+    this.retryAfter,
+    this.requestId,
+    this.etag,
+  });
   final int status;
   final String body;
   final String? retryAfter;
   final String? requestId;
+  final String? etag;
 }
 
 class ByteReply {
@@ -82,7 +104,11 @@ abstract interface class ApiTransport {
   void close();
 }
 
-class IoApiTransport implements ApiTransport {
+abstract interface class PublicConditionalTransport implements ApiTransport {
+  Future<ApiReply> getPublic(Uri uri, {String? ifNoneMatch});
+}
+
+class IoApiTransport implements PublicConditionalTransport {
   IoApiTransport(
     this.timeout, {
     SecurityContext? securityContext,
@@ -96,6 +122,10 @@ class IoApiTransport implements ApiTransport {
   @override
   Future<ApiReply> get(Uri uri, {String? token}) =>
       send(uri, 'GET', token: token);
+
+  @override
+  Future<ApiReply> getPublic(Uri uri, {String? ifNoneMatch}) =>
+      send(uri, 'GET', headers: {'If-None-Match': ?ifNoneMatch});
 
   Future<ApiReply> send(
     Uri uri,
@@ -120,6 +150,7 @@ class IoApiTransport implements ApiTransport {
       utf8.decode(result.body, allowMalformed: true),
       retryAfter: result.retryAfter,
       requestId: result.requestId,
+      etag: result.etag,
     );
   }
 
@@ -282,6 +313,57 @@ class ApiClient {
     ApiScope? scope,
     bool protected = false,
   }) => _get(path, query: query, scope: scope, protected: protected);
+
+  /// Revalidate an active public view. No payload or validator is cached here.
+  Future<({Map<String, Object?>? payload, PublicRevision? revision})>
+  readPublicRevision(
+    String path,
+    ApiScope scope, {
+    PublicRevision? current,
+  }) async {
+    if (!RegExp(r'^/v1/(content|objects)/[A-Za-z0-9][A-Za-z0-9._-]{0,79}$')
+        .hasMatch(path)) {
+      throw ArgumentError('Public catalog detail path required');
+    }
+    final transport = _transport;
+    if (transport is! PublicConditionalTransport) {
+      return (payload: await _get(path, scope: scope), revision: null);
+    }
+    final uri = _uri(path, null);
+    final match =
+        current != null &&
+        identical(current._owner, this) &&
+        current._uri == uri &&
+        identical(current._scope, scope) &&
+        current._generation == scope._generation;
+    final generation = ++scope._generation;
+    void check() {
+      if (_closed || scope._generation != generation) {
+        throw const ApiFailure(ApiIssue.cancelled);
+      }
+    }
+
+    check();
+    final reply = await _fetchReply(
+      () => transport.getPublic(uri, ifNoneMatch: match ? current._tag : null),
+      check,
+    );
+    check();
+    final tag = reply.etag;
+    final next = tag != null && RegExp(r'^"[a-f0-9]{64}"$').hasMatch(tag)
+        ? PublicRevision._(this, uri, scope, generation, tag)
+        : null;
+    if (reply.status == 304) {
+      if (!match ||
+          reply.body.isNotEmpty ||
+          next == null ||
+          tag != current._tag) {
+        throw const ApiFailure(ApiIssue.invalidResponse);
+      }
+      return (payload: null, revision: next);
+    }
+    return (payload: _decode(reply), revision: next);
+  }
 
   Future<Map<String, Object?>> write(
     String method,
@@ -467,16 +549,25 @@ class ApiClient {
       if (_closed) throw const ApiFailure(ApiIssue.cancelled);
     }
 
+    return _decode(
+      await _fetchReply(() => _transport.get(uri, token: token), checkActive),
+    );
+  }
+
+  Future<ApiReply> _fetchReply(
+    Future<ApiReply> Function() request,
+    void Function() checkActive,
+  ) async {
     for (var attempt = 0; attempt < 2; attempt++) {
       checkActive();
       try {
-        final reply = await _transport.get(uri, token: token).timeout(timeout);
+        final reply = await request().timeout(timeout);
         checkActive();
         if (attempt == 0 && (reply.status == 502 || reply.status == 504)) {
           await Future<void>.delayed(retryDelay);
           continue;
         }
-        return _decode(reply);
+        return reply;
       } on IOException {
         checkActive();
         if (attempt != 0) throw const ApiFailure(ApiIssue.network);
