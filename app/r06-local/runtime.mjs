@@ -96,6 +96,7 @@ export async function runtime({
   staffKey,
   budget = fixtureBudget(),
   mode = 'isolated',
+  operationGate,
 } = {}) {
   preflight();
   const bundle = await build({
@@ -117,7 +118,11 @@ export async function runtime({
       compatibilityDate: '2026-11-11',
       d1Databases: { DB: 'r06-test-membership' },
       r2Buckets: { MEDIA: 'r06-test-private-images' },
-      serviceBindings: { IDENTITY: identity, IMAGE_DECODER: decoder },
+      serviceBindings: {
+        IDENTITY: identity,
+        IMAGE_DECODER: decoder,
+        ...(operationGate ? { OPERATION_GATE: operationGate } : {}),
+      },
       bindings: {
         COMMUNITY_MODE: mode,
         STAFF_DIGEST: digest,

@@ -1,3 +1,7 @@
+# DEV-R08 관리자·공지·광고 격리 작업
+
+로컬 `dev/dev-r08`에서 일본어 관리자 콘솔, 독립 패스키와 역할, 공지·광고, Flutter 합성 미리보기를 개발 중이다. [실행·구조·비용](docs/dev-r08/README.md) · [요구사항 감사](docs/dev-r08/audit.md). 전체 검증과 운영 도입은 별도 게이트로 유지하며 DEV-R02 판정은 READY_FOR_CONTROLLED_TEST다.
+
 # DEV-R07 일본어 편집·Telegram·X 작업실
 
 R04의 현재 검증, 출처 및 채널별 권리로 12개 분야의 일본어 초안을 만들고, 격리 D1에서 X 가중자·수동 게시 기록과 Telegram 선택·JST 요약·A/B의 복구를 검증한다. [구현 및 운영 경계](docs/dev-r07/completion.md) · [12종 합성 초안](docs/dev-r07/samples.md) · [요구사항 대조](docs/dev-r07/audit.md) · [공유 예산 모델](docs/dev-r07/budget.md)

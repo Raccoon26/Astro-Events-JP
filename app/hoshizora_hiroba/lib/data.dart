@@ -6,6 +6,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'app.dart';
 import 'features/network.dart';
 import 'models.dart';
+import 'placements.dart';
 import 'store.dart';
 
 typedef Clock = DateTime Function();
@@ -13,16 +14,37 @@ typedef Clock = DateTime Function();
 final repositoryProvider = Provider<CatalogRepository>((ref) {
   final repo = CatalogRepository(
     client: ApiClient(
-      Uri.https('fixture.example.org'),
-      transport: FixtureTransport(),
+      r08CatalogPreview ? r08LocalOrigin() : Uri.https('fixture.example.org'),
+      transport: r08CatalogPreview
+          ? _LiveCatalogTransport()
+          : FixtureTransport(),
     ),
     db: ref.watch(databaseProvider),
     now: () => DateTime.parse('2026-12-06T12:00:00.000Z'),
-    allowSyntheticOffline: true,
+    allowSyntheticOffline: !r08CatalogPreview,
   );
   ref.onDispose(repo.close);
   return repo;
 });
+
+class _LiveCatalogTransport implements ApiTransport {
+  final _catalog = r08LocalTransport();
+  final _events = FixtureTransport();
+
+  @override
+  Future<ApiReply> get(Uri uri, {String? token}) {
+    if (uri.path == '/v1/events' || uri.path.startsWith('/v1/events/')) {
+      return _events.get(uri);
+    }
+    return _catalog.get(uri);
+  }
+
+  @override
+  void close() {
+    _catalog.close();
+    _events.close();
+  }
+}
 
 const prefectures = [
   '北海道',

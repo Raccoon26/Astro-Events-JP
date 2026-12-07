@@ -6,7 +6,7 @@ import {
   assess,
   STRUCTURAL,
 } from '../operations/policy';
-import { validateLength } from '../posts/length';
+import { extractUrls, validateLength } from '../posts/length';
 import {
   compose,
   draftFingerprint,
@@ -64,13 +64,65 @@ const dailyActions = 23,
   dailySend = 18;
 const rightHold = new Set(['rights', 'source-hold', 'claim-hold']);
 
+type XEdit = { base: string; note: string; part: number };
+
+async function editedX(base: Prepared, edit: XEdit) {
+  if (
+    base.channel !== 'x' ||
+    base.fingerprint !== edit.base ||
+    typeof edit.note !== 'string' ||
+    edit.note.length > 120 ||
+    !/^[^<>\p{C}\r\n]+$/u.test(edit.note) ||
+    extractUrls(edit.note).length ||
+    !Number.isInteger(edit.part) ||
+    !base.parts[edit.part]
+  )
+    return null;
+  const extra = '編集部より：' + edit.note;
+  const parts = base.parts.map((part, index) => {
+    if (index !== edit.part) return part;
+    const text = part.text + '\n' + extra;
+    const measured = validateLength(text);
+    return {
+      text,
+      weightedLength: measured.valid ? measured.weightedLength : -1,
+    };
+  });
+  if (
+    parts.some(
+      ({ weightedLength }) => weightedLength < 1 || weightedLength > 280,
+    )
+  )
+    return null;
+  const edited = { ...base, text: base.text + '\n' + extra, parts };
+  return { ...edited, fingerprint: await draftFingerprint(edited) };
+}
+
 export class EditorialStudio {
   constructor(
     readonly db: D1Database,
     readonly catalog: AstronomyCatalog,
     private readonly observe: () => AccountObservation | null,
     readonly clock = Date.now,
+    private readonly xEditKey?: CryptoKey,
   ) {}
+  withXEdits(key: CryptoKey) {
+    return new EditorialStudio(
+      this.db,
+      this.catalog,
+      this.observe,
+      this.clock,
+      key,
+    );
+  }
+
+  private editBytes(id: string, edit: XEdit) {
+    return Uint8Array.from(
+      new TextEncoder().encode(
+        JSON.stringify([id, edit.base, edit.note, edit.part]),
+      ),
+    );
+  }
   sql(query: string, ...args: unknown[]) {
     return this.db.prepare(query).bind(...args);
   }
@@ -301,10 +353,87 @@ export class EditorialStudio {
             row.channel,
             row.purpose === 'personal-photo',
           );
-    return proposal?.state === 'draft' &&
-      proposal.fingerprint === row.fingerprint &&
-      proposal.revision === row.revision
-      ? proposal
+    if (
+      proposal?.state !== 'draft' ||
+      proposal.revision !== row.revision ||
+      proposal.epoch !== row.epoch
+    )
+      return null;
+    if (proposal.fingerprint === row.fingerprint) return proposal;
+    if (row.channel !== 'x' || !this.xEditKey) return null;
+    const { edit, signature } = JSON.parse(row.body) as {
+      edit?: XEdit;
+      signature?: string;
+    };
+    if (
+      !edit ||
+      typeof signature !== 'string' ||
+      !/^[a-f0-9]{64}$/.test(signature)
+    )
+      return null;
+    const tag = new Uint8Array(32);
+    for (let i = 0; i < tag.length; i++)
+      tag[i] = Number.parseInt(signature.slice(i * 2, i * 2 + 2), 16);
+    if (
+      !(await crypto.subtle.verify(
+        'HMAC',
+        this.xEditKey,
+        tag,
+        this.editBytes(row.id, edit),
+      ))
+    )
+      return null;
+    const edited = await editedX(proposal, edit);
+    return edited?.fingerprint === row.fingerprint ? edited : null;
+  }
+
+  async editX(key: string, expected: string, note: string, part: number) {
+    if (!this.xEditKey) return null;
+    if (!(await this.budget())) throw Error('STUDIO_BUDGET');
+    const row = await this.row(key);
+    if (
+      !row ||
+      row.channel !== 'x' ||
+      row.fingerprint !== expected ||
+      !['draft', 'approved'].includes(row.state) ||
+      !(await this.current(row))
+    )
+      return null;
+    const base =
+      row.purpose === 'withdrawal'
+        ? await this.withdrawal(row.item, 'x', row.revision)
+        : await this.target(row.item, 'x', row.purpose === 'personal-photo');
+    if (
+      base?.state !== 'draft' ||
+      base.revision !== row.revision ||
+      base.epoch !== row.epoch
+    )
+      return null;
+    const edit = { base: base.fingerprint, note, part };
+    const edited = await editedX(base, edit);
+    if (!edited) return null;
+    const bytes = await crypto.subtle.sign(
+      'HMAC',
+      this.xEditKey,
+      this.editBytes(row.id, edit),
+    );
+    const signature = Array.from(new Uint8Array(bytes), (byte) =>
+      byte.toString(16).padStart(2, '0'),
+    ).join('');
+    const fence = this.fence(row, this.clock());
+    const result = await this.sql(
+      "UPDATE r07_draft SET state='draft',approved_by=NULL,approved_at=NULL,body=?,fingerprint=? " +
+        "WHERE id=? AND state IN ('draft','approved') AND fingerprint=? AND " +
+        fence.sql +
+        ' RETURNING id',
+      JSON.stringify({ ...edited, edit, signature }),
+      edited.fingerprint,
+      key,
+      expected,
+      ...fence.args,
+    ).first();
+    return result
+      ? { id: key, fingerprint: edited.fingerprint, state: 'draft' }
       : null;
   }
   async preview(key: string) {

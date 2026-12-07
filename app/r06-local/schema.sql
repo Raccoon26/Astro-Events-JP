@@ -9,7 +9,7 @@ CREATE TABLE members (
     name_search TEXT NOT NULL,
     bio TEXT NOT NULL DEFAULT '',
     avatar TEXT REFERENCES photos(id) ON DELETE SET NULL,
-    status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active','deleted')),
+    status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active','suspended','deleted')),
     terms TEXT,
     consent_at INTEGER,
     auth_floor INTEGER NOT NULL DEFAULT 0

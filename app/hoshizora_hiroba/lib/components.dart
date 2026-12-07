@@ -288,12 +288,14 @@ class ReaderList<T> extends StatefulWidget {
     required this.itemBuilder,
     required this.idOf,
     required this.scrollKey,
+    this.header,
     super.key,
   });
   final Future<ReadPage<T>> Function(String? cursor) load;
   final Widget Function(BuildContext, T) itemBuilder;
   final String Function(T) idOf;
   final String scrollKey;
+  final Widget? header;
   @override
   State<ReaderList<T>> createState() => _ReaderListState<T>();
 }
@@ -382,9 +384,14 @@ class _ReaderListState<T> extends State<ReaderList<T>> {
         key: PageStorageKey(widget.scrollKey),
         padding: const EdgeInsets.fromLTRB(14, 10, 14, 22),
         physics: const AlwaysScrollableScrollPhysics(),
-        itemCount: _items.length + 1,
-        separatorBuilder: (_, _) => const SizedBox(height: 8),
+        itemCount: _items.length + 1 + (widget.header == null ? 0 : 1),
+        separatorBuilder: (_, index) =>
+            SizedBox(height: widget.header != null && index == 0 ? 0 : 8),
         itemBuilder: (context, i) {
+          if (widget.header case final Widget header) {
+            if (i == 0) return header;
+            i--;
+          }
           if (i < _items.length) return widget.itemBuilder(context, _items[i]);
           if (_busy) {
             return const Center(
