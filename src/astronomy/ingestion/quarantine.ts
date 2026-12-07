@@ -23,6 +23,9 @@ const cost = {
   writes: 100,
   databaseBytes: 512 * 1024,
 };
+
+export { cost as scienceQuarantineCost };
+
 const dayMs = 86_400_000;
 const maxAccountAttempts = 24;
 const maxSourceAttempts = 6;

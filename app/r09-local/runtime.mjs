@@ -9,7 +9,8 @@ async function modules() {
     stdin: {
       contents: `export { IntegrationBudget, budgetSchema } from './src/integration/budget';
         export { astronomyRead } from './src/astronomy/catalog/api';
-        export { ScienceQuarantine } from './src/astronomy/ingestion/quarantine';
+        export { ScienceQuarantine, scienceQuarantineCost } from './src/astronomy/ingestion/quarantine';
+        export { communityWriteRows } from './src/membership/media';
         export { syntheticReferenceProfile } from './src/astronomy/ingestion/sources';
         export { openCapture } from './src/unattended/envelope';
         export { IsolatedCollectionStore } from './src/unattended/store';
@@ -47,7 +48,7 @@ export async function isolatedIntegration(options = {}) {
               r2A: 4,
               r2Bytes: 900000,
             }
-          : { workerRequests: 1, d1Reads: 600, d1Writes: 40 };
+          : { workerRequests: 1, d1Reads: 600, d1Writes: m.communityWriteRows };
       const result =
         budget &&
         (await budget.reserve('member.' + randomUUID(), 'member', cost));
@@ -88,10 +89,12 @@ export async function isolatedIntegration(options = {}) {
         const key = createHash('sha256')
           .update(id + ':' + opened.bodyHash)
           .digest('hex');
+        const cost = m.scienceQuarantineCost;
         const admission = await budget.reserve('capture.' + key, 'science', {
-          workerRequests: 1,
-          d1Reads: 500,
-          d1Writes: 100,
+          workerRequests: cost.requests,
+          d1Reads: cost.reads + 50,
+          d1Writes: cost.writes + 10,
+          d1Bytes: cost.databaseBytes + 320 * 1024,
         });
         if (!['reserved', 'duplicate'].includes(admission.state))
           return admission;

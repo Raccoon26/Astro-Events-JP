@@ -56,13 +56,15 @@ function budget(env: CommunityEnv): Budget {
   return value;
 }
 
+export const communityWriteRows = 60;
+
 export async function writeBudget(env: CommunityEnv) {
   const available = budget(env);
   // Keep the 33,280 R02–R04 written-row allocation and reserve 20% of the account limit.
   // Charge a conservative upper bound for each community write attempt.
   const cap = Math.min(
     500,
-    Math.floor((80_000 - 33_280 - available.writes) / 60),
+    Math.floor((80_000 - 33_280 - available.writes) / communityWriteRows),
   );
   if (cap < 1) return reject(503, 'budget_exhausted');
   await meter(env, 'community_daily', Math.floor(Date.now() / day), cap, 503);

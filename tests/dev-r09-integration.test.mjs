@@ -185,6 +185,15 @@ describe('isolated DEV-R09 connections', () => {
     await db
       .prepare("UPDATE r08_stop SET stopped=0 WHERE lane='science-collection'")
       .run();
+    account = {
+      ...account,
+      account: { ...zero, d1Reads: 3_200_000 - 784_800 - 1200 },
+    };
+    expect(await fixture.receiveScience(input)).toEqual({
+      state: 'limited',
+      metric: 'd1Reads',
+    });
+    account = { ...account, account: zero };
     expect(await fixture.receiveScience(input)).toMatchObject({
       state: 'quarantined',
     });
