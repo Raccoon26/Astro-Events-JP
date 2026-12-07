@@ -782,6 +782,7 @@ describe('science catalog in isolated workerd D1', () => {
     observation = null;
     expect(await append(doc())).toMatchObject({ state: 'held' });
     expect((await get('/v1/content')).status).toBe(503);
+    expect((await get('/v1/content/fixture')).status).toBe(503);
     observation = { requests: 99_980 };
     expect(await append(doc())).toMatchObject({ state: 'held' });
     observation = {};

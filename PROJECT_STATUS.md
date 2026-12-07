@@ -1,3 +1,7 @@
+# DEV-R09 격리 통합 및 최적화
+
+과학 콘텐츠의 서명 인수부터 공개 읽기와 수동 X 초안까지 검증하고, 커뮤니티 목록의 D1 읽기와 비공개 합성 스냅샷 복구를 개선한다. 운영 전환은 보류다. 실제 계정 비용, 전체 경로의 부하와 CPU, 운영 데이터 복구 및 인증·발송 실증은 별도 게이트로 관리한다. DEV-R02는 READY_FOR_CONTROLLED_TEST를 유지한다. [통합 및 성능](docs/dev-r09/README.md) · [비용](docs/dev-r09/cost.md) · [감사](docs/dev-r09/audit.md) · [제한 실증 계획](docs/dev-r09/controlled-operation.md)
+
 # DEV-R08 관리자·공지·광고 격리 검증
 
 일본어 관리자 콘솔, 독립 패스키·역할, 과학·권리 검토, 커뮤니티 대응, 광고·공지와 Flutter 합성 연결을 검증했다. DEV-R08R2의 E 드라이브 전체 백엔드 1,059개 및 Flutter 52개, 별도 루프백과 Chrome 합성 인증, 원본 무결성을 확인했다. [실행·구조·비용](docs/dev-r08/README.md) · [요구사항 감사](docs/dev-r08/audit.md) · [최종 재검증](docs/dev-r08/revalidation.md)

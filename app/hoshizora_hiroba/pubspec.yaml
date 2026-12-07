@@ -25,4 +25,6 @@ dev_dependencies:
 flutter:
   uses-material-design: true
   assets:
-    - assets/catalog.json
+    - path: assets/catalog.json
+      flavors:
+        - preview

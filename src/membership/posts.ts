@@ -174,43 +174,62 @@ export async function listPosts(
   const score = integer(pieces[0], maxId, maxId),
     before = integer(pieces[1], maxId, maxId);
   const byPopularity = order === 'popular';
-  // Search evaluates a bounded keyset window. Advance the cursor even when
-  // post-visibility and full-text filtering remove every candidate in a page.
+  // Select the usual page at index speed. If visibility removes a candidate,
+  // use the original bounded search window so sparse and blocked feeds advance.
   const candidates = byPopularity ? 'score DESC,id DESC' : 'id DESC';
-  const seek = byPopularity ? '(score<?3 OR (score=?3 AND id<?4))' : 'id<?4';
+  const seek = byPopularity ? '(score,id)<(?3,?4)' : 'id<?4';
   const qualifier = board ? 'AND board=?5' : "AND (?5='')";
   const author = owner ? 'AND member=?6' : "AND (?6='')";
-  const window = await db(
-    env,
-    `SELECT id,score FROM posts WHERE kind=?2 AND state='visible' AND ${seek} ${qualifier} ${author}
-    AND (?1 IS NULL OR ?1 IS NOT NULL) ORDER BY ${candidates} LIMIT 120`,
-    viewer,
-    kind,
-    score,
-    before,
-    board,
-    owner,
-  ).all<{ id: number; score: number }>();
-  const keys = window.results;
+  const readKeys = (windowSize: number) =>
+    db(
+      env,
+      `SELECT id,score FROM posts WHERE kind=?2 AND state='visible' AND ${seek} ${qualifier} ${author}
+      AND (?1 IS NULL OR ?1 IS NOT NULL) ORDER BY ${candidates} LIMIT ?7`,
+      viewer,
+      kind,
+      score,
+      before,
+      board,
+      owner,
+      windowSize,
+    ).all<{ id: number; score: number }>();
+  const projectKeys = (keys: { id: number }[]) =>
+    db(
+      env,
+      `SELECT ${projection} FROM ${from} WHERE ${postVisibility}
+      AND p.id IN (SELECT value FROM json_each(?2)) AND (?3='' OR instr(p.search,?3)>0)
+      AND (?4='' OR EXISTS(SELECT 1 FROM tags WHERE post=p.id AND normalized=?4))
+      AND (?5=0 OR EXISTS(SELECT 1 FROM saved s WHERE s.member=?1 AND s.kind='post' AND s.target=CAST(p.id AS TEXT)))
+      ORDER BY ${byPopularity ? 'p.score DESC,p.id DESC' : 'p.id DESC'} LIMIT ?6`,
+      viewer,
+      JSON.stringify(keys.map((item) => item.id)),
+      q,
+      tag,
+      Number(saved),
+      limit + 1,
+    ).all<RawPost>();
+
+  if (!q && !tag && !saved) {
+    const { results: keys } = await readKeys(limit + 1);
+    if (!keys.length) return json({ items: [], next: null });
+    const { results: rows } = await projectKeys(keys);
+    if (rows.length === keys.length) {
+      const items = rows.slice(0, limit);
+      const last = items.at(-1);
+      return json({
+        items: items.map(post),
+        next: rows.length > limit && last ? last.score + '.' + last.id : null,
+      });
+    }
+  }
+  const windowSize = 120;
+  const { results: keys } = await readKeys(windowSize);
   if (!keys.length) return json({ items: [], next: null });
-  const results = await db(
-    env,
-    `SELECT ${projection} FROM ${from} WHERE ${postVisibility}
-    AND p.id IN (SELECT value FROM json_each(?2)) AND (?3='' OR instr(p.search,?3)>0)
-    AND (?4='' OR EXISTS(SELECT 1 FROM tags WHERE post=p.id AND normalized=?4))
-    AND (?5=0 OR EXISTS(SELECT 1 FROM saved s WHERE s.member=?1 AND s.kind='post' AND s.target=CAST(p.id AS TEXT)))
-    ORDER BY ${byPopularity ? 'p.score DESC,p.id DESC' : 'p.id DESC'} LIMIT ?6`,
-    viewer,
-    JSON.stringify(keys.map((item) => item.id)),
-    q,
-    tag,
-    Number(saved),
-    limit + 1,
-  ).all<RawPost>();
-  const items = results.results.slice(0, limit);
-  const last = results.results.length > limit ? items.at(-1) : keys.at(-1);
+  const { results } = await projectKeys(keys);
+  const items = results.slice(0, limit);
+  const last = results.length > limit ? items.at(-1) : keys.at(-1);
   const next =
-    last && (keys.length === 120 || results.results.length > limit)
+    last && (keys.length === windowSize || results.length > limit)
       ? String(last.score) + '.' + String(last.id)
       : null;
   return json({ items: items.map(post), next });

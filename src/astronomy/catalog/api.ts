@@ -1,3 +1,4 @@
+import { digest } from '../../collection/text';
 import { type ContentKind, contentKinds } from '../contracts';
 import { isInstant } from '../decode';
 import { contentId, plain, queryTerm } from './science';
@@ -22,6 +23,19 @@ const reply = (body: unknown, status = 200) =>
       'X-Content-Type-Options': 'nosniff',
     },
   });
+
+async function revalidated(request: Request, response: Response) {
+  const candidate = request.headers.get('If-None-Match');
+  const body = await response.text();
+  const tag = '"' + (await digest(body)) + '"';
+  const headers = new Headers(response.headers);
+  headers.set('ETag', tag);
+  if (candidate === tag) {
+    headers.delete('Content-Type');
+    return new Response(null, { status: 304, headers });
+  }
+  return new Response(body, { headers });
+}
 
 function cursor(value: string | null): CatalogFilter['cursor'] {
   if (!value) return null;
@@ -129,7 +143,8 @@ export async function astronomyRead(
   try {
     if (match?.[2]) {
       const id = match[2];
-      const detail = await catalog.detail(id);
+      const { state, content: detail } = await catalog.detailResult(id);
+      if (state === 'unavailable') return reply({ error: 'unavailable' }, 503);
       if (
         !detail ||
         (match[1] === 'objects' && detail.kind !== 'celestial-object')
@@ -140,13 +155,13 @@ export async function astronomyRead(
           ? reply({ fixture: true, ...marker }, 410)
           : reply({ error: 'not-found' }, 404);
       }
-      if (!match[3]) return reply(detail);
+      if (!match[3]) return revalidated(request, reply(detail));
       query.objectId = id;
       if (query.term) return reply({ error: 'query' }, 400);
     }
     const listed = await catalog.list(query);
     return listed
-      ? reply(encodeNext(listed))
+      ? revalidated(request, reply(encodeNext(listed)))
       : reply({ error: 'unavailable' }, 503);
   } catch {
     return reply({ error: 'unavailable' }, 503);

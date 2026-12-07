@@ -116,15 +116,32 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           flutter --suppress-analytics analyze --no-pub
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          flutter --suppress-analytics test --no-pub
+          flutter --suppress-analytics test --no-pub --flavor preview
           exit $LASTEXITCODE
       - name: Build the Android debug APK
         working-directory: app/hoshizora_hiroba
         shell: pwsh
         run: |
-          flutter --suppress-analytics build apk --debug --no-pub --target-platform android-arm64
+          flutter --suppress-analytics build apk --debug --no-pub --target-platform android-arm64 --flavor preview
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          Get-Item -LiteralPath build/app/outputs/flutter-apk/app-debug.apk | Select-Object Name,Length
+          Get-Item -LiteralPath build/app/outputs/flutter-apk/app-preview-debug.apk | Select-Object Name,Length
+      - name: Verify distribution excludes isolated assets
+        working-directory: app/hoshizora_hiroba
+        shell: pwsh
+        run: |
+          flutter --suppress-analytics build apk --release --no-pub --target-platform android-arm64 --flavor distribution
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $apk = Get-Item -LiteralPath build/app/outputs/flutter-apk/app-distribution-release.apk
+          $archive = [System.IO.Compression.ZipFile]::OpenRead($apk.FullName)
+          try {
+            if ($archive.GetEntry('assets/flutter_assets/assets/catalog.json')) {
+              throw 'Isolated catalog found in Android distribution artifact'
+            }
+            $apk | Select-Object Name,Length
+          } finally {
+            $archive.Dispose()
+          }
 
   ios-unsigned:
     name: iOS unsigned
@@ -152,6 +169,10 @@ jobs:
           flutter --suppress-analytics build ios --release --no-codesign --no-pub --dart-define=HIROBA_LOCAL_COMMUNITY=127.0.0.1
           plutil -lint build/ios/iphoneos/Runner.app/PrivacyInfo.xcprivacy
           plutil -extract CFBundleIdentifier raw build/ios/iphoneos/Runner.app/Info.plist
+          if find build/ios/iphoneos/Runner.app -name catalog.json -print | grep -q .; then
+            echo 'Isolated catalog found in iOS distribution artifact' >&2
+            exit 1
+          fi
           if strings build/ios/iphoneos/Runner.app/Frameworks/App.framework/App | grep -F 'The Auth emulator requires a debug loopback origin'; then
             echo 'Isolated credential marker present in the release binary' >&2
             exit 1

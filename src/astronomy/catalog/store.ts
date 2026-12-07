@@ -825,9 +825,14 @@ export class AstronomyCatalog {
   }
 
   async detail(id: string, channel: 'app' | 'ad-app' = 'app') {
+    return (await this.detailResult(id, channel)).content;
+  }
+  async detailResult(id: string, channel: 'app' | 'ad-app' = 'app') {
     const at = this.clock(),
       now = new Date(at).toISOString();
-    if (!contentId(id) || !(await this.reserve('reads', at))) return null;
+    if (!contentId(id)) return { state: 'missing', content: null } as const;
+    if (!(await this.reserve('reads', at)))
+      return { state: 'unavailable', content: null } as const;
     const row = await this.sql(
       select + ' WHERE h.id=? AND ' + visible,
       id,
@@ -837,7 +842,7 @@ export class AstronomyCatalog {
       at,
     ).first<Row>();
     const g = row && this.verifiedRow(row);
-    return g?.verified
+    const content = g?.verified
       ? this.project(
           g.verified,
           g.extra,
@@ -845,6 +850,7 @@ export class AstronomyCatalog {
           new Date(this.clock()).toISOString(),
         )
       : null;
+    return { state: content ? 'available' : 'missing', content } as const;
   }
   async marker(id: string) {
     const at = this.clock(),
