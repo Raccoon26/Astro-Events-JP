@@ -1,6 +1,7 @@
 import { deletionJournal, verifyJournal } from './privacy.mjs';
 
 const max = 15_000;
+const photoId = /^[a-f0-9-]{36}$/u;
 const encoder = new TextEncoder();
 const rows = async (db, query) => {
   const result = (
@@ -18,7 +19,7 @@ export async function sealProtection(fixture, archiveHash, at, privateKey) {
   const capture = async () => {
     const member = fixture.membership.db,
       studio = fixture.studio.db;
-    const [privacy, pairs, posts, comments, heads] = await Promise.all([
+    const [privacy, pairs, posts, comments, heads, photos] = await Promise.all([
       deletionJournal(member, at),
       rows(member, 'SELECT member,target FROM blocks ORDER BY member,target'),
       rows(member, "SELECT id FROM posts WHERE state='hidden' ORDER BY id"),
@@ -27,9 +28,10 @@ export async function sealProtection(fixture, archiveHash, at, privateKey) {
         studio,
         "SELECT id,state,epoch FROM r04_head WHERE state IN ('withdrawn','rights-held') ORDER BY id",
       ),
+      rows(member, "SELECT id FROM photos WHERE state='ready' ORDER BY id"),
     ]);
     const body = JSON.stringify({
-      version: 1,
+      version: 2,
       archiveHash,
       at,
       privacy,
@@ -37,6 +39,7 @@ export async function sealProtection(fixture, archiveHash, at, privateKey) {
       posts,
       comments,
       heads,
+      readyPhotos: photos.map(({ id }) => id),
     });
     if (Buffer.byteLength(body) > 3_000_000)
       throw Error('Protection journal byte ceiling');
@@ -69,14 +72,21 @@ export async function openProtection(envelope, key, archiveHash, after) {
   if (!ok) throw Error('Protection journal signature mismatch');
   const claims = JSON.parse(envelope.body);
   if (
-    claims.version !== 1 ||
+    claims.version !== 2 ||
     claims.archiveHash !== archiveHash ||
     !Number.isSafeInteger(claims.at) ||
     claims.at < after
   )
     throw Error('Protection journal watermark or archive mismatch');
   const groups = [claims.pairs, claims.posts, claims.comments, claims.heads];
-  if (groups.some((group) => !Array.isArray(group) || group.length > max))
+  if (
+    groups.some((group) => !Array.isArray(group) || group.length > max) ||
+    !Array.isArray(claims.readyPhotos) ||
+    claims.readyPhotos.length > max ||
+    !claims.readyPhotos.every(
+      (id) => typeof id === 'string' && photoId.test(id),
+    )
+  )
     throw Error('Invalid protection journal rows');
   return { ...claims, privacy: verifyJournal(claims.privacy, after) };
 }
@@ -85,6 +95,15 @@ export async function applyProtection(staged, claims) {
   const member = staged.membership.db,
     studio = staged.studio.db;
   await member.batch([
+    member
+      .prepare(`UPDATE photos SET state='discard' WHERE state<>'discard'
+      AND id NOT IN (SELECT value FROM json_each(?))`)
+      .bind(JSON.stringify(claims.readyPhotos)),
+    member
+      .prepare(`UPDATE members SET auth_floor=max(auth_floor,?),
+      avatar=CASE WHEN avatar IN (SELECT id FROM photos WHERE state='ready')
+        THEN avatar ELSE NULL END`)
+      .bind(claims.at),
     member
       .prepare(`INSERT OR IGNORE INTO blocks(member,target)
       SELECT a.id,b.id FROM json_each(?1) row

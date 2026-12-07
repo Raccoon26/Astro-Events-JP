@@ -27,6 +27,12 @@ export const workCosts = {
   delivery: { workerRequests: 1, d1Reads: 2000, d1Writes: 40, d1Bytes: 24576 },
   admin: { workerRequests: 1, d1Reads: 2000, d1Writes: 150, d1Bytes: 65536 },
   ads: { workerRequests: 1, d1Reads: 400, d1Writes: 80 },
+  adFlush: {
+    workerRequests: 1,
+    d1Reads: 1000,
+    d1Writes: 400,
+    d1Bytes: 32768,
+  },
   backup: {
     workerRequests: 1,
     d1Reads: 125_000,

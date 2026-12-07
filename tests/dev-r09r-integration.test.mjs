@@ -143,13 +143,36 @@ it('returns detached member response bytes after the workerd operation has settl
 
 it('drains coordinated event writes before sealing one event, studio, member and R2 generation', async () => {
   const member = fixture.membership.db;
+  const removed = '250caeff-8390-4d13-af7e-e577dc413291';
+  const retained = '56e58bc1-6162-446f-a017-1c6ba87c9e43';
+  const photo = jpeg.encode(
+    { data: Buffer.alloc(8 * 8 * 4, 0x85), width: 8, height: 8 },
+    85,
+  ).data;
   await member.batch([
     member.prepare(`INSERT INTO members(id,provider_uid,email,name,name_search) VALUES
       ('r09r-blocker','fixture-blocker','blocker@example.invalid','Synthetic','synthetic'),
       ('r09r-target','fixture-target','target@example.invalid','Target','target')`),
     member.prepare(`INSERT INTO posts(id,member,kind,board,title,body,search,shooting,requested_key,request_hash,created,state)
       VALUES (79,'r09r-target','board','observation','Synthetic','Test','test','{}','fixture-r09r-recovery','fixture',1,'visible')`),
+    ...[removed, retained].map((id) =>
+      member
+        .prepare(
+          "INSERT INTO photos(id,member,purpose,digest,bytes,width,height,created,lease_until,state) VALUES (?,'r09r-target','avatar',?,?,8,8,1,1,'ready')",
+        )
+        .bind(id, id, photo.byteLength),
+    ),
+    member
+      .prepare("UPDATE members SET avatar=? WHERE id='r09r-target'")
+      .bind(removed),
   ]);
+  for (const id of [removed, retained])
+    await fixture.membership.bucket.put('media/' + id + '/full', photo, {
+      httpMetadata: {
+        contentType: 'image/jpeg',
+        cacheControl: 'private, no-store',
+      },
+    });
   let proceed, begin;
   const started = new Promise((resolve) => {
     begin = resolve;
@@ -199,7 +222,9 @@ it('drains coordinated event writes before sealing one event, studio, member and
       "INSERT INTO blocks(member,target) VALUES('r09r-blocker','r09r-target')",
     ),
     member.prepare("UPDATE posts SET state='hidden' WHERE id=79"),
+    member.prepare('DELETE FROM photos WHERE id=?').bind(removed),
   ]);
+  await fixture.membership.bucket.delete('media/' + removed + '/full');
   const protection = await sealProtection(
     fixture,
     archive.sha256,
@@ -254,12 +279,34 @@ it('drains coordinated event writes before sealing one event, studio, member and
         .first('state'),
     ).toBe('hidden');
     expect(
+      await recovered.membership.db
+        .prepare("SELECT avatar,auth_floor FROM members WHERE id='r09r-target'")
+        .first(),
+    ).toEqual({ avatar: null, auth_floor: at + 100 });
+    expect(
+      await recovered.membership.db
+        .prepare('SELECT state FROM photos WHERE id=?')
+        .bind(removed)
+        .first('state'),
+    ).toBe('discard');
+    expect(
+      await recovered.membership.bucket.get('media/' + removed + '/full'),
+    ).toBe(null);
+    expect(
+      (await recovered.membership.bucket.get('media/' + retained + '/full'))
+        ?.httpMetadata,
+    ).toMatchObject({
+      contentType: 'image/jpeg',
+      cacheControl: 'private, no-store',
+    });
+    expect(
       await fixture.events.db
         .prepare("SELECT state FROM sources WHERE source_id='r09r'")
         .first('state'),
     ).toBe('active');
   } finally {
     await recovered.close();
+    await fixture.membership.bucket.delete('media/' + retained + '/full');
   }
 }, 30_000);
 
@@ -478,4 +525,79 @@ it('quarantines only valid JPEGs from recently authenticated staff without publi
       )
       .first('n'),
   ).toBe(1);
+}, 15_000);
+
+it('retains a queued ad receipt on budget denial and settles the eventual flush once', async () => {
+  const baseline = Object.fromEntries(
+    Object.keys(limits).map((key) => [key, 0]),
+  );
+  const now = Date.parse(date);
+  let accountReads = 0;
+  const isolated = await isolatedIntegration({
+    fixtureAds: true,
+    clock: () => now,
+    usage: () => ({
+      source: 'synthetic',
+      checkedAt: now,
+      account: { ...baseline, d1Reads: accountReads },
+      reserved: baseline,
+    }),
+  });
+  const { db } = isolated.studio;
+  try {
+    await db
+      .prepare(
+        "INSERT INTO r08_campaign(id,slot,kind,title,body,starts,ends,priority,pinned,state,revision,changed) VALUES ('r09r-flush','top','house','Fixture','Fixture',?,?,0,0,'scheduled',1,?)",
+      )
+      .bind(now - 1, now + 60_000, now)
+      .run();
+    const response = await isolated.fetch(
+      new Request(isolated.origin + '/v1/placements?surface=home'),
+    );
+    const body = await response.json();
+    expect(response.status, JSON.stringify(body)).toBe(200);
+    const { ads } = body;
+    expect(ads).toHaveLength(1);
+    const tracked = await isolated.fetch(
+      new Request(isolated.origin + '/v1/placements/events', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          origin: isolated.origin,
+        },
+        body: JSON.stringify({ kind: 'impression', receipt: ads[0].receipt }),
+      }),
+    );
+    expect(tracked.status).toBe(202);
+    const impression = () =>
+      db
+        .prepare(
+          "SELECT impressions FROM r08_ad_daily WHERE campaign='r09r-flush'",
+        )
+        .first('impressions');
+    accountReads = 3_200_000 - 784_800;
+    expect(await isolated.placements.flush()).toEqual({
+      state: 'limited',
+      metric: 'd1Reads',
+    });
+    expect(await impression()).toBe(null);
+    accountReads = 0;
+    expect(await isolated.placements.flush()).toMatchObject({
+      state: 'completed',
+    });
+    expect(await impression()).toBe(1);
+    expect(
+      await db
+        .prepare(
+          "SELECT json_extract(r.actual,'$.d1Writes') AS writes FROM r09_receipt r JOIN r09_reservation p ON p.id=r.id WHERE p.lane='ads' AND r.outcome='completed' AND json_extract(p.amounts,'$.d1Writes')=400",
+        )
+        .first('writes'),
+    ).toBeGreaterThan(0);
+    expect(await isolated.placements.flush()).toMatchObject({
+      state: 'completed',
+    });
+    expect(await impression()).toBe(1);
+  } finally {
+    await isolated.close();
+  }
 }, 15_000);

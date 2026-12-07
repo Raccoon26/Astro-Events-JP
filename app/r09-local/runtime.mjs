@@ -212,6 +212,10 @@ export async function isolatedIntegration(options = {}) {
       read,
       fetch,
       memberFetch,
+      placements: {
+        flush: () =>
+          run('ads', workCosts.adFlush, () => admin.placements.flush()),
+      },
       membership: {
         ...admin.membership,
         emulator: { dispatchFetch: memberFetch },
