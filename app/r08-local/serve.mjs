@@ -4,7 +4,7 @@ import path from 'node:path';
 import { Readable } from 'node:stream';
 import { build } from 'esbuild';
 import { preflight } from '../../scripts/path-policy.mjs';
-import { isolatedIntegration } from '../r09-local/runtime.mjs';
+import { standaloneIntegration } from '../r09-local/runtime.mjs';
 import { seedAdmin } from './runtime.mjs';
 
 const { root, localDriveVerified } = preflight();
@@ -18,7 +18,7 @@ if (
   );
 
 const fixtureAds = process.argv.includes('--show-synthetic-ads');
-const fixture = await isolatedIntegration({ fixtureAds, all: true });
+const fixture = await standaloneIntegration({ fixtureAds, all: true });
 await seedAdmin(fixture);
 const codeFolder = mkdtempSync(path.join(root, 'temp', 'r08-bootstrap-'));
 const codeFile = path.join(codeFolder, 'bootstrap-code.txt');

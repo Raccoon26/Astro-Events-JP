@@ -1,9 +1,14 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { build } from 'esbuild';
 import { meterD1 } from '../../scripts/d1-meter.mjs';
+import { preflight } from '../../scripts/path-policy.mjs';
 import { isolatedAdmin } from '../r08-local/runtime.mjs';
 import { eventDatabase } from './events.mjs';
+import { openStorageFence } from './fence.mjs';
 import {
   asResponse,
   routeAccount,
@@ -40,6 +45,28 @@ async function modules() {
       ),
   );
   return bundle;
+}
+
+/** A standalone demo owns its own isolated data and its persistent fence. */
+export async function standaloneIntegration(options = {}) {
+  const { root, localDriveVerified } = preflight();
+  const folder = mkdtempSync(
+    join(localDriveVerified ? join(root, 'temp') : tmpdir(), 'r09-authority-'),
+  );
+  const barrier = openStorageFence(join(folder, 'fence.sqlite'));
+  try {
+    const runtime = await isolatedIntegration({ ...options, barrier });
+    return {
+      ...runtime,
+      async close() {
+        await runtime.close();
+        barrier.close();
+      },
+    };
+  } catch (error) {
+    barrier.close();
+    throw error;
+  }
 }
 
 /** Intentionally has no listener, provider credentials, or production bindings. */
@@ -84,6 +111,7 @@ export async function isolatedIntegration(options = {}) {
     allowAppeals: true,
     allowCreative: true,
     accountMeter: true,
+    ...(barrier.emergency ? { globalEmergency: barrier } : {}),
     ...(barrier.accepts
       ? {
           meterEffectGate: (request) =>
@@ -191,7 +219,8 @@ export async function isolatedIntegration(options = {}) {
         ),
       );
     const fetch = async (input) => {
-      const { request, authorize, error } = await admin.protection(input);
+      const { request, authorize, error, recoveryControl } =
+        await admin.protection(input);
       if (error) return error;
       if (authorize) {
         const checked = asResponse(
@@ -211,6 +240,26 @@ export async function isolatedIntegration(options = {}) {
         );
       }
       const [lane, cost] = routeAccount(request, 'admin');
+      const pathname = new URL(request.url).pathname;
+      const recoveryRead =
+        request.method === 'GET' &&
+        ['/v1/admin/emergency', '/v1/admin/session'].includes(pathname);
+      const recoveryAuth =
+        request.method === 'POST' &&
+        /^\/v1\/admin\/auth\/(?:login-start|reauth-start|login-finish|logout)$/u.test(
+          pathname,
+        );
+      if (
+        barrier.emergency &&
+        (recoveryControl || recoveryRead || recoveryAuth)
+      ) {
+        return asResponse(
+          await barrier.run(
+            () => account(lane, cost, () => admin.fetch(request)),
+            { protective: true },
+          ),
+        );
+      }
       return asResponse(
         await run(
           lane,
@@ -449,41 +498,40 @@ export async function isolatedIntegration(options = {}) {
       async close() {
         await Promise.all([admin.close(), events?.close()]);
       },
-      receiveScience: (input) =>
-        barrier.run(async () => {
-          const { wire, keys, target, observation, signal } = input;
-          if (await admin.stopped('science-collection'))
-            return { state: 'stopped' };
-          const opened = await m.openCapture(wire, keys, clock());
-          if (opened?.capture.lane !== 'astronomy')
-            return { state: 'intake-held' };
-          const cost = m.scienceQuarantineCost;
-          // Charge each physical attempt. The verified capture ID remains the
-          // idempotency key for the intake and quarantine writes.
-          const accounted = await account(
-            'science',
-            {
-              workerRequests: cost.requests,
-              d1Reads: cost.reads + 50,
-              d1Writes: cost.writes + 10,
-              d1Bytes: cost.databaseBytes + 320 * 1024,
-            },
-            async () => {
-              const received = await intake.receive(wire, keys, clock());
-              if (received !== 'accepted' && received !== 'duplicate')
-                return { state: 'intake-held', received };
-              if (await admin.stopped('science-collection'))
-                return { state: 'stopped' };
-              return quarantine.consume(
-                opened.capture.id,
-                { ...target, profile: m.syntheticReferenceProfile },
-                observation,
-                signal,
-              );
-            },
-          );
-          return accounted.state === 'completed' ? accounted.value : accounted;
-        }),
+      receiveScience: async (input) => {
+        const cost = m.scienceQuarantineCost;
+        // Charge each physical attempt. The verified capture ID remains the
+        // idempotency key for the intake and quarantine writes.
+        const accounted = await run(
+          'science',
+          {
+            workerRequests: cost.requests,
+            d1Reads: cost.reads + 50,
+            d1Writes: cost.writes + 10,
+            d1Bytes: cost.databaseBytes + 320 * 1024,
+          },
+          async () => {
+            if (await admin.stopped('science-collection'))
+              return { state: 'stopped' };
+            const { wire, keys, target, observation, signal } = input;
+            const opened = await m.openCapture(wire, keys, clock());
+            if (opened?.capture.lane !== 'astronomy')
+              return { state: 'intake-held' };
+            const received = await intake.receive(wire, keys, clock());
+            if (received !== 'accepted' && received !== 'duplicate')
+              return { state: 'intake-held', received };
+            if (await admin.stopped('science-collection'))
+              return { state: 'stopped' };
+            return quarantine.consume(
+              opened.capture.id,
+              { ...target, profile: m.syntheticReferenceProfile },
+              observation,
+              signal,
+            );
+          },
+        );
+        return accounted.state === 'completed' ? accounted.value : accounted;
+      },
     };
   } catch (error) {
     await Promise.allSettled([admin.close(), events?.close()]);

@@ -1,9 +1,9 @@
 import { createServer } from 'node:http';
 import { Readable } from 'node:stream';
-import { isolatedIntegration } from '../r09-local/runtime.mjs';
+import { standaloneIntegration } from '../r09-local/runtime.mjs';
 import { localIdentity } from './auth.mjs';
 
-const fixture = await isolatedIntegration({ identity: localIdentity() });
+const fixture = await standaloneIntegration({ identity: localIdentity() });
 const server = createServer(async (incoming, outgoing) => {
   try {
     if (

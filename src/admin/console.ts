@@ -54,6 +54,14 @@ type Options = {
   fixtureAds: boolean;
   usage: () => UsageObservation | undefined;
   creative?: CreativeOptions;
+  globalEmergency?: {
+    emergencyStatus(): { item: unknown; approvals: unknown[] };
+    emergency(
+      action: 'stop' | 'request-resume' | 'resume',
+      actor: string,
+      input: { reason?: string; recovery?: string; approval?: string },
+    ): boolean | string;
+  };
 };
 
 const fingerprint = /^[a-f0-9]{64}$/;
@@ -150,11 +158,45 @@ export async function consoleFixture(options: Options) {
           WHERE kind='resume' ORDER BY expires DESC LIMIT 24`,
         ),
       ]);
-      return json({ items: items?.results, approvals: approvals?.results });
+      const global = options.globalEmergency?.emergencyStatus();
+      return json({
+        items: [...(items?.results ?? []), ...(global ? [global.item] : [])],
+        approvals: [
+          ...(approvals?.results ?? []),
+          ...(global?.approvals ?? []),
+        ],
+      });
     }
     const input = await object(request),
       now = clock();
     const lane = text(input.lane, 1, 32) as StopLane;
+    if (input.lane === 'all' && options.globalEmergency) {
+      requireRole(actor, 'system');
+      const { globalEmergency } = options;
+      if (input.action === 'stop') {
+        const reason = text(input.reason, 3, 500),
+          recovery = text(input.recovery, 3, 500);
+        return globalEmergency.emergency('stop', actor.id, { reason, recovery })
+          ? json({ stopped: true })
+          : reject(409, 'stop_conflict');
+      }
+      if (input.action === 'request-resume') {
+        const reason = text(input.reason, 3, 500);
+        const approval = globalEmergency.emergency('request-resume', actor.id, {
+          reason,
+        });
+        return typeof approval === 'string'
+          ? json({ approval }, 202)
+          : reject(409, 'resume_conflict');
+      }
+      if (input.action === 'resume') {
+        const approval = text(input.approval, 36, 36);
+        return globalEmergency.emergency('resume', actor.id, { approval })
+          ? json({ resumed: true })
+          : reject(409, 'independent_approval_required');
+      }
+      return reject(400, 'invalid_action');
+    }
     if (!Object.hasOwn(lanes, lane)) return reject(400, 'invalid_lane');
     if (input.action === 'stop') {
       const reason = text(input.reason, 3, 500),
@@ -631,9 +673,16 @@ export async function consoleFixture(options: Options) {
           body: payload,
         };
         request = new Request(request.url, init);
-        const { action, content, revision } = await object(
+        const { action, content, revision, lane } = await object(
           new Request(request.url, init),
         );
+        if (
+          options.globalEmergency &&
+          area === 'emergency' &&
+          lane === 'all' &&
+          (action === 'request-resume' || action === 'resume')
+        )
+          return { request, recoveryControl: true };
         const actions = protectiveActions[
           area as keyof typeof protectiveActions
         ] as Record<string, Role>;

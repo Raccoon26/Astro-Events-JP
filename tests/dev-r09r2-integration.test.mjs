@@ -81,6 +81,15 @@ it('admits authenticated rights holds and emergency stops after ordinary capacit
       reason: 'controlled test',
       recovery: 'review before restart',
     };
+    expect(
+      await fixture.receiveScience({
+        get wire() {
+          throw Error(
+            'Science envelope must not be examined without admitted budget',
+          );
+        },
+      }),
+    ).toMatchObject({ state: 'limited' });
     expect((await post(fixture, 'emergency', stop)).status).toBe(401);
     expect((await post(fixture, 'emergency', stop, old)).status).toBe(403);
     expect((await post(fixture, 'emergency', stop, rights)).status).toBe(403);
@@ -222,6 +231,19 @@ it('drains two independent runner processes before sealing three D1 stores and r
   const fence = openStorageFence(filename);
   const fixture = await isolatedIntegration({ events: true, barrier: fence });
   const at = fixture.studio.clock();
+  const now = Date.now();
+  const administrator = await authorization(
+    fixture.studio.db,
+    now,
+    'global-stop',
+    'system',
+  );
+  const approver = await authorization(
+    fixture.studio.db,
+    now,
+    'global-approval',
+    'system',
+  );
   let start, release;
   const waiting = new Promise((resolve) => {
     start = resolve;
@@ -238,8 +260,15 @@ it('drains two independent runner processes before sealing three D1 stores and r
       }),
     read: async () => (await fixture.eventRead()).status,
     snapshot: () => snapshot(fixture, at),
-    stop: (_input, runner) => fence.stop(runner),
-    resume: (_input, runner) => fence.resume(runner),
+    emergency: async ({ cookie, ...input }) => {
+      const response = await post(
+        fixture,
+        'emergency',
+        { lane: 'all', ...input },
+        cookie,
+      );
+      return { status: response.status, body: await response.json() };
+    },
   };
   const a = isolatedRunner(fence, commands),
     b = isolatedRunner(fence, commands);
@@ -287,9 +316,31 @@ it('drains two independent runner processes before sealing three D1 stores and r
         )
         .run(),
     );
-    expect(await a.submit('stop', 2)).toBe(true);
-    expect(await a.submit('resume', 2)).toBe(false);
-    expect(await b.submit('resume', 1)).toBe(false);
+    const stop = {
+      action: 'stop',
+      reason: 'controlled stop',
+      recovery: 'confirm recovery',
+    };
+    expect((await a.submit('emergency', 2, stop)).status).toBe(401);
+    expect(
+      (await a.submit('emergency', 2, { ...stop, cookie: administrator }))
+        .status,
+    ).toBe(200);
+    expect(await b.submit('read', 2)).toBe(503);
+    const requested = await a.submit('emergency', 2, {
+      cookie: administrator,
+      action: 'request-resume',
+      reason: 'confirm detached restore',
+    });
+    expect(requested.status).toBe(202);
+    const resume = { action: 'resume', approval: requested.body.approval };
+    expect(
+      (await a.submit('emergency', 2, { ...resume, cookie: administrator }))
+        .status,
+    ).toBe(409);
+    expect(
+      (await b.submit('emergency', 1, { ...resume, cookie: approver })).status,
+    ).toBe(503);
     const keys = await crypto.subtle.generateKey('Ed25519', false, [
       'sign',
       'verify',
@@ -336,8 +387,38 @@ it('drains two independent runner processes before sealing three D1 stores and r
     } finally {
       await recovered.close();
     }
-    expect(await b.submit('resume', fence.state().generation)).toBe(true);
-    expect(await a.submit('read', fence.state().generation)).toBe(200);
+    const recoveryGeneration = fence.state().generation;
+    expect(recoveryGeneration).toBeGreaterThan(2);
+    expect(
+      (
+        await b.submit('emergency', recoveryGeneration, {
+          ...resume,
+          cookie: approver,
+        })
+      ).status,
+    ).toBe(409);
+    const confirmed = await a.submit('emergency', recoveryGeneration, {
+      cookie: administrator,
+      action: 'request-resume',
+      reason: 'confirm new recovery generation',
+    });
+    expect(confirmed.status).toBe(202);
+    const resumed = await b.submit('emergency', recoveryGeneration, {
+      ...resume,
+      approval: confirmed.body.approval,
+      cookie: approver,
+    });
+    expect(
+      resumed.status,
+      JSON.stringify({ body: resumed.body, phase: fence.state().phase }),
+    ).toBe(200);
+    expect(fence.state()).toMatchObject({
+      generation: recoveryGeneration + 1,
+      phase: 'open',
+      approver: 'global-approval',
+    });
+    expect(await a.submit('read', recoveryGeneration)).toBe(503);
+    expect(await a.submit('read', recoveryGeneration + 1)).toBe(200);
   } finally {
     release();
     await Promise.all([a.close(), b.close()]);
@@ -380,13 +461,69 @@ it('revokes a disconnected runner at the effect boundary and leaves uncertain st
     );
     expect(commit).toBe(false);
     expect(fence.state().phase).toBe('quarantined');
-    expect(fence.resume('independent')).toBe(false);
+    expect(
+      await fence.run(
+        () => {
+          throw Error('Quarantined approval started');
+        },
+        { protective: true },
+      ),
+    ).toEqual({ state: 'stopped' });
   } finally {
     release();
     await Promise.all([writer.close(), reader.close()]);
     fence.close();
   }
 }, 10000);
+
+it('never revives a stopped writer to drain an emergency snapshot', async () => {
+  const fence = openStorageFence(fenceFile());
+  let entered,
+    release,
+    wrote = false;
+  const admitted = new Promise((resolve) => {
+    entered = resolve;
+  });
+  const delay = new Promise((resolve) => {
+    release = resolve;
+  });
+  const writer = fence
+    .run(async () => {
+      entered();
+      await delay;
+      fence.guard();
+      wrote = true;
+    })
+    .catch((error) => error.message);
+  try {
+    await admitted;
+    expect(
+      await fence.run(
+        () =>
+          fence.emergency('stop', 'authorised-fixture', {
+            reason: 'test stop',
+            recovery: 'resolve unsettled writer',
+          }),
+        { protective: true },
+      ),
+    ).toBe(true);
+    const snapshot = fence
+      .exclusive(() => {
+        throw Error('Invalid snapshot sealed');
+      })
+      .catch((error) => error.message);
+    expect(fence.state().phase).toBe('draining-stopped');
+    release();
+    expect(await writer).toBe('Storage fence rejected this effect');
+    expect(await snapshot).toBe('Unsettled storage leases');
+    expect(wrote).toBe(false);
+    expect(fence.state().phase).toBe('quarantined');
+  } finally {
+    release();
+    await writer;
+    fence.close();
+  }
+});
 
 it('drains a real private image upload before sealing its metadata and both objects', async () => {
   const fence = openStorageFence(fenceFile());

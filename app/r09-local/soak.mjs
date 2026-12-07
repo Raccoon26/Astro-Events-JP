@@ -148,20 +148,31 @@ try {
     studioDb.prepare(
       "INSERT INTO r08_staff VALUES('soak-rights','Fixture rights','rights','fixture-rights','fixture-public',0,1)",
     ),
+    studioDb.prepare(
+      "INSERT INTO r08_staff VALUES('soak-approver','Fixture approver','system','fixture-approver','fixture-public',0,1)",
+    ),
   ]);
-  let operatorSession, rightsSession;
+  let operatorSession, rightsSession, approverSession;
   const renewOperator = async () => {
     operatorSession = randomBytes(32).toString('hex');
     rightsSession = randomBytes(32).toString('hex');
+    approverSession = randomBytes(32).toString('hex');
     const now = Date.now();
     await studioDb.batch([
       studioDb.prepare(
-        "DELETE FROM r08_session WHERE actor IN ('soak-operator','soak-rights')",
+        "DELETE FROM r08_session WHERE actor IN ('soak-operator','soak-rights','soak-approver')",
       ),
       studioDb
         .prepare("INSERT INTO r08_session VALUES(?,'soak-operator',?,?)")
         .bind(
           createHash('sha256').update(operatorSession).digest('hex'),
+          now,
+          now + 900_000,
+        ),
+      studioDb
+        .prepare("INSERT INTO r08_session VALUES(?,'soak-approver',?,?)")
+        .bind(
+          createHash('sha256').update(approverSession).digest('hex'),
           now,
           now + 900_000,
         ),
@@ -377,13 +388,14 @@ try {
       cpu = process.cpuUsage();
     let nextCheckpoint = started + 60_000;
     if (phase.name === 'peak') {
-      const injected = await fixture
-        .runDelivery(faultId, () => {
-          throw Error('Controlled transient sink fault');
-        })
-        .catch((error) => error.message);
-      if (injected !== 'Controlled transient sink fault')
-        throw Error('Fault fixture unavailable');
+      const injected = await fixture.runDelivery(faultId, () => ({
+        state: 'uncertain',
+      }));
+      if (
+        injected.state !== 'completed' ||
+        injected.value.state !== 'uncertain'
+      )
+        throw Error('Uncertain provider result was not recorded');
     }
     if (phase.name === 'recovery') {
       if (recoveryProbe) {
@@ -415,7 +427,7 @@ try {
       nextOperatorRenewal = await renewOperator();
       const emergency = await staffPost('emergency', operatorSession, {
         action: 'stop',
-        lane: 'ads',
+        lane: 'all',
         reason: 'controlled budget pressure',
         recovery: 'review after recovery',
       });
@@ -429,15 +441,58 @@ try {
       const nextUtcDay = new Date(fixture.studio.clock());
       nextUtcDay.setUTCHours(24, 0, 0, 0);
       fixture.studio.advance(nextUtcDay.getTime());
+      const heldAfterRollover = await status();
+      const request = await staffPost('emergency', operatorSession, {
+        action: 'request-resume',
+        lane: 'all',
+        reason: 'verified after budget rollover',
+      });
+      const requested = await request.json();
+      const approval = requested.approval;
+      const resume = (session) =>
+        staffPost('emergency', session, {
+          action: 'resume',
+          lane: 'all',
+          approval,
+        });
+      const self = await resume(operatorSession);
+      const separate = await resume(approverSession);
+      const selfApproval = self.status;
+      const separateApproval = separate.status;
       const after = await status();
       const nextReplay = await tryReplay();
-      if (after !== 200 || nextReplay.state !== 'conflict')
+      out('recovery-controls', {
+        before,
+        heldAfterRollover,
+        request: request.status,
+        requestError: requested.error?.code,
+        selfApproval,
+        selfError: self.ok ? undefined : (await self.json()).error?.code,
+        separateApproval,
+        separateError: separate.ok
+          ? undefined
+          : (await separate.json()).error?.code,
+        after,
+        nextReplay: nextReplay.state,
+        phase: fence.state().phase,
+      });
+      if (
+        heldAfterRollover !== 503 ||
+        request.status !== 202 ||
+        selfApproval !== 409 ||
+        separateApproval !== 200 ||
+        after !== 200 ||
+        nextReplay.state !== 'conflict'
+      )
         throw Error('Failed to recover at synthetic budget rollover');
       result.recovery = {
         sameDayReplay: replay.state,
         nextDayReplay: nextReplay.state,
         protection: protectedWork.state,
         before,
+        heldAfterRollover,
+        selfApproval,
+        separateApproval,
         after,
         emergency: emergency.status,
         clock: 'synthetic UTC rollover',

@@ -1,10 +1,10 @@
 import { randomUUID } from 'node:crypto';
-import { isolatedIntegration } from '../r09-local/runtime.mjs';
+import { standaloneIntegration } from '../r09-local/runtime.mjs';
 
 const mode = process.argv[2] ?? 'samples';
 if (!['samples', 'lookup', 'demo', 'session'].includes(mode))
   throw Error('Expected samples, lookup, demo, or session');
-const workspace = await isolatedIntegration({ all: true });
+const workspace = await standaloneIntegration({ all: true });
 const { advance, simulator, clock } = workspace.studio;
 const account = async (operation) => {
   const result = await workspace.runDelivery(

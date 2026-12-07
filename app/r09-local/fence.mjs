@@ -28,6 +28,12 @@ export function openStorageFence(filename, clock = Date.now) {
         protective INTEGER NOT NULL CHECK(protective IN (0,1)));
       CREATE INDEX IF NOT EXISTS lease_runner ON lease(runner,state);
       CREATE INDEX IF NOT EXISTS lease_state ON lease(state);
+      CREATE TABLE IF NOT EXISTS fence_approval (id TEXT PRIMARY KEY,
+        generation INTEGER NOT NULL, requester TEXT NOT NULL, expires INTEGER NOT NULL,
+        outcome TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS fence_audit (id INTEGER PRIMARY KEY,
+        action TEXT NOT NULL, actor TEXT NOT NULL, at INTEGER NOT NULL,
+        reason TEXT, recovery TEXT);
     `);
     const initialized = db
       .prepare("INSERT OR IGNORE INTO fence VALUES(1,?,1,'open',NULL,NULL)")
@@ -42,7 +48,7 @@ export function openStorageFence(filename, clock = Date.now) {
   const state = db.prepare('SELECT * FROM fence WHERE id=1');
   const valid = db.prepare(`SELECT 1 FROM lease l JOIN fence f ON f.id=1
     WHERE l.id=? AND l.generation=f.generation AND f.boot=?
-      AND (f.phase IN ('open','draining') OR (f.phase='stopped' AND l.protective=1))
+      AND (f.phase IN ('open','draining') OR (f.phase IN ('stopped','draining-stopped') AND l.protective=1))
       AND l.state='active' AND l.until_ms>?`);
   const change = db.prepare(
     "UPDATE lease SET state=? WHERE id=? AND state IN ('active','revoked')",
@@ -52,6 +58,18 @@ export function openStorageFence(filename, clock = Date.now) {
     const expected = owner.getStore()?.expectedGeneration;
     return expected == null || expected === generation;
   };
+
+  function transaction(operation) {
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      const result = operation();
+      db.exec('COMMIT');
+      return result;
+    } catch (error) {
+      db.exec('ROLLBACK');
+      throw error;
+    }
+  }
 
   function guard() {
     const current = activity.getStore();
@@ -73,6 +91,87 @@ export function openStorageFence(filename, clock = Date.now) {
 
   const fence = {
     state: () => ({ ...state.get() }),
+    emergencyStatus() {
+      guard();
+      const current = state.get();
+      const last = db
+        .prepare(
+          "SELECT reason,recovery,at FROM fence_audit WHERE action='stop' ORDER BY id DESC LIMIT 1",
+        )
+        .get();
+      const approvals = db
+        .prepare(`SELECT id,'all' AS target,requester,expires,outcome
+        FROM fence_approval ORDER BY expires DESC LIMIT 24`)
+        .all();
+      return {
+        item: {
+          lane: 'all',
+          ...last,
+          stopped: Number(current.phase !== 'open'),
+        },
+        approvals,
+      };
+    },
+    emergency(action, actor, input) {
+      guard();
+      const permit = activity.getStore();
+      if (permit?.kind !== 'work') return false;
+      return transaction(() => {
+        const current = state.get();
+        const now = clock();
+        const audit = (reason, recovery = null) =>
+          db
+            .prepare(`INSERT INTO fence_audit(action,actor,at,reason,recovery)
+          VALUES(?,?,?,?,?)`)
+            .run(action, actor, now, reason, recovery);
+        if (action === 'stop') {
+          if (current.phase !== 'open') return false;
+          db.prepare(
+            "UPDATE fence SET phase='stopped',requester=?,approver=NULL WHERE id=1",
+          ).run(actor);
+          audit(input.reason, input.recovery);
+          return true;
+        }
+        if (current.phase !== 'stopped') return false;
+        if (action === 'request-resume') {
+          const pending = db
+            .prepare(`SELECT 1 FROM fence_approval
+            WHERE generation=? AND outcome='pending' AND expires>? LIMIT 1`)
+            .get(current.generation, now);
+          if (pending) return false;
+          const id = randomUUID();
+          db.prepare(
+            "INSERT INTO fence_approval VALUES(?,?,?,?,'pending')",
+          ).run(id, current.generation, actor, now + 900_000);
+          audit(input.reason);
+          return id;
+        }
+        if (
+          action !== 'resume' ||
+          inFlight !== 1 ||
+          db
+            .prepare(
+              "SELECT 1 FROM lease WHERE state IN ('revoked','uncertain') LIMIT 1",
+            )
+            .get()
+        )
+          return false;
+        const approved = db
+          .prepare(`UPDATE fence_approval SET outcome='applied' WHERE id=?
+          AND generation=? AND requester<>? AND expires>? AND outcome='pending'`)
+          .run(input.approval, current.generation, actor, now);
+        if (approved.changes !== 1) return false;
+        db.prepare(
+          "UPDATE fence SET phase='open',generation=generation+1,approver=? WHERE id=1",
+        ).run(actor);
+        db.prepare('UPDATE lease SET generation=? WHERE id=?').run(
+          current.generation + 1,
+          permit.id,
+        );
+        audit(input.approval);
+        return true;
+      });
+    },
     guard,
     ticket() {
       guard();
@@ -143,30 +242,6 @@ export function openStorageFence(filename, clock = Date.now) {
         if (!inFlight) onDrain?.();
       }
     },
-    stop(actor) {
-      if (!matches(state.get().generation)) return false;
-      return (
-        db
-          .prepare(
-            "UPDATE fence SET phase='stopped',requester=?,approver=NULL WHERE id=1 AND phase='open'",
-          )
-          .run(actor).changes === 1
-      );
-    },
-    resume(actor) {
-      if (
-        inFlight ||
-        !matches(state.get().generation) ||
-        db.prepare("SELECT 1 FROM lease WHERE state='uncertain' LIMIT 1").get()
-      )
-        return false;
-      return (
-        db
-          .prepare(`UPDATE fence SET phase='open',generation=generation+1,approver=?
-        WHERE id=1 AND phase='stopped' AND requester<>? AND requester IS NOT NULL`)
-          .run(actor, actor).changes === 1
-      );
-    },
     async exclusive(operation) {
       const current = state.get();
       const previous = current.phase;
@@ -174,7 +249,9 @@ export function openStorageFence(filename, clock = Date.now) {
         throw Error('Storage generation changed');
       if (!['open', 'stopped'].includes(previous))
         throw Error('Storage fence is already closing');
-      db.prepare("UPDATE fence SET phase='draining' WHERE id=1").run();
+      db.prepare('UPDATE fence SET phase=? WHERE id=1').run(
+        previous === 'stopped' ? 'draining-stopped' : 'draining',
+      );
       try {
         if (inFlight)
           await new Promise((resolve) => {

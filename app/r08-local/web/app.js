@@ -76,6 +76,7 @@ const labels = {
   change: '変更内容',
 };
 const values = {
+  all: '全機能（共通停止）',
   system: 'システム管理者',
   source: '情報源審査',
   science: '科学検証',
