@@ -21,7 +21,22 @@ const zero = Object.fromEntries(Object.keys(limits).map((key) => [key, 0]));
 let fixture, id, now, etag, account, archived, journal;
 
 beforeAll(async () => {
-  fixture = await isolatedIntegration({ usage: () => account });
+  fixture = await isolatedIntegration({
+    usage: () => account,
+    identity: async (request) => {
+      const { idToken } = await request.json();
+      if (idToken !== 'isolated-r09-identity')
+        return new Response(null, { status: 401 });
+      return Response.json({
+        issuer: 'https://securetoken.google.com/demo-hoshizora-r06',
+        audience: 'demo-hoshizora-r06',
+        uid: 'r09-gated-member',
+        email: 'budget@example.invalid',
+        verified: true,
+        authenticatedAt: Date.now() - 10,
+      });
+    },
+  });
   now = fixture.studio.clock();
 }, 30_000);
 afterAll(async () => fixture?.close());
@@ -63,6 +78,28 @@ describe('isolated DEV-R09 connections', () => {
       await fixture.budget.reserve('priority', 'protection', { r2A: 1 }),
     ).toEqual({ state: 'reserved' });
     account = { ...account, account: zero };
+  });
+
+  it('enforces the common account ceiling before an isolated member signup', async () => {
+    const signUp = () =>
+      fixture.membership.emulator.dispatchFetch(
+        'http://localhost/v1/session/firebase',
+        {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ idToken: 'isolated-r09-identity' }),
+        },
+      );
+    account = { ...account, account: { ...zero, workerRequests: 64000 } };
+    expect((await signUp()).status).toBe(503);
+    account = { ...account, account: zero };
+    expect((await signUp()).status).toBe(201);
+    const count = await fixture.studio.db
+      .prepare(
+        "SELECT COUNT(*) AS total FROM r09_reservation WHERE lane='member' AND id LIKE 'member.%'",
+      )
+      .first('total');
+    expect(count).toBe(1);
   });
 
   it('takes a signed capture from intake to quarantine and independently reviewed public DTO', async () => {

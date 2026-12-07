@@ -14,6 +14,8 @@ export async function isolatedAdmin({
   clock = Date.now,
   usage,
   sources,
+  identity = () => new Response(null, { status: 404 }),
+  admitMemberOperation,
 } = {}) {
   preflight();
   if (!Number.isSafeInteger(port) || port < 1024 || port > 65535)
@@ -37,8 +39,7 @@ export async function isolatedAdmin({
   try {
     let admin;
     membership = await membershipFixture({
-      // The console fixture does not use an identity provider or test an identity exchange.
-      identity: () => new Response(null, { status: 404 }),
+      identity,
       operationGate: async (request) => {
         const lane = new URL(request.url).pathname.slice(1);
         if (
@@ -46,9 +47,12 @@ export async function isolatedAdmin({
           !admin
         )
           return new Response(null, { status: 403 });
-        return new Response(null, {
-          status: (await admin.stopped(lane)) ? 503 : 204,
-        });
+        if (
+          (await admin.stopped(lane)) ||
+          (admitMemberOperation && !(await admitMemberOperation(lane)))
+        )
+          return new Response(null, { status: 503 });
+        return new Response(null, { status: 204 });
       },
     });
     await membership.db.batch(

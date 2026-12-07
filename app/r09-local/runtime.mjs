@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { build } from 'esbuild';
 import { isolatedAdmin } from '../r08-local/runtime.mjs';
 
@@ -33,14 +33,34 @@ async function modules() {
 /** Intentionally has no listener, provider credentials, or production bindings. */
 export async function isolatedIntegration(options = {}) {
   const m = await modules();
-  const admin = await isolatedAdmin({ ...options, all: options.all ?? false });
+  let budget;
+  const admin = await isolatedAdmin({
+    ...options,
+    all: options.all ?? false,
+    admitMemberOperation: async (lane) => {
+      const cost =
+        lane === 'photo-upload'
+          ? {
+              workerRequests: 1,
+              d1Reads: 1500,
+              d1Writes: 120,
+              r2A: 4,
+              r2Bytes: 900000,
+            }
+          : { workerRequests: 1, d1Reads: 600, d1Writes: 40 };
+      const result =
+        budget &&
+        (await budget.reserve('member.' + randomUUID(), 'member', cost));
+      return result?.state === 'reserved';
+    },
+  });
   const { db, clock, catalog } = admin.studio;
   try {
     await db.batch(m.budgetSchema.map((query) => db.prepare(query)));
     const zero = Object.fromEntries(
       Object.keys(m.limits).map((key) => [key, 0]),
     );
-    const budget = new m.IntegrationBudget(
+    budget = new m.IntegrationBudget(
       db,
       options.usage ??
         (() => ({
