@@ -11,13 +11,13 @@ import {
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { createOwnedTemp, inspectOwned } from '../scripts/cleanup-policy.mjs';
-import { assertLocal, assertNoLinks } from '../scripts/path-policy.mjs';
+import { assertLocal, assertNoLinks, ROOT } from '../scripts/path-policy.mjs';
 
 const roots = [];
 function fixture() {
   const base =
     process.platform === 'win32'
-      ? 'E:/Astro-Events-JP/temp'
+      ? path.join(ROOT, 'temp')
       : process.env.RUNNER_TEMP || '/tmp';
   const root = mkdtempSync(path.join(base, 'astro-test-'));
   roots.push(root);
@@ -29,7 +29,7 @@ afterEach(() => {
   for (const root of roots.splice(0)) {
     const base =
       process.platform === 'win32'
-        ? 'E:/Astro-Events-JP/temp'
+        ? path.join(ROOT, 'temp')
         : process.env.RUNNER_TEMP || '/tmp';
     if (
       path.dirname(path.resolve(root)) !== path.resolve(base) ||

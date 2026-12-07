@@ -6,6 +6,7 @@ export interface CommunityEnv {
   COMMUNITY_MODE?: string;
   STAFF_DIGEST?: string;
   BUDGET?: string;
+  OPERATION_GATE?: Fetcher;
 }
 
 export class HttpError extends Error {
@@ -138,6 +139,17 @@ export const normalizeSearch = (value: string) =>
   value.normalize('NFKC').toLowerCase().replace(/\s+/gu, ' ').trim();
 
 export const validUuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
+
+export async function operationOpen(
+  env: CommunityEnv,
+  lane: 'signup' | 'photo-upload' | 'community-write',
+) {
+  if (!env.OPERATION_GATE) return true;
+  const result = await env.OPERATION_GATE.fetch(
+    'https://operation-gate.invalid/' + lane,
+  );
+  return result.status === 204;
+}
 export function requestKey(request: Request) {
   const key = request.headers.get('idempotency-key');
   if (!key || !/^[A-Za-z0-9_-]{12,80}$/.test(key))

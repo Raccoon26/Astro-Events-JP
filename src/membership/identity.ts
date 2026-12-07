@@ -6,6 +6,7 @@ import {
   json,
   normalizeSearch,
   object,
+  operationOpen,
   rate,
   reject,
   text,
@@ -120,6 +121,16 @@ function profile(current: Member) {
 async function exchange(request: Request, env: CommunityEnv) {
   await rate(env, 'provider-exchange', 90);
   const account = await providerIdentity(env, (await object(request)).idToken);
+  const signupOpen = await operationOpen(env, 'signup');
+  if (
+    !signupOpen &&
+    !(await db(
+      env,
+      'SELECT 1 FROM members WHERE provider_uid=?',
+      account.uid,
+    ).first())
+  )
+    return reject(503, 'signup_stopped');
   const id = crypto.randomUUID();
   const access = token(),
     digest = await hash(access),
@@ -129,12 +140,13 @@ async function exchange(request: Request, env: CommunityEnv) {
   const [, issued] = await env.DB.batch([
     db(
       env,
-      'INSERT OR IGNORE INTO members(id,provider_uid,email,name,name_search) VALUES (?,?,?,?,?)',
+      'INSERT OR IGNORE INTO members(id,provider_uid,email,name,name_search) SELECT ?,?,?,?,? WHERE ?=1',
       id,
       account.uid,
       account.email,
       '新しいメンバー',
       normalizeSearch('新しいメンバー'),
+      Number(signupOpen),
     ),
     db(
       env,

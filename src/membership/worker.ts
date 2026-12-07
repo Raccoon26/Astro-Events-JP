@@ -4,6 +4,7 @@ import {
   HttpError,
   integer,
   json,
+  operationOpen,
   rate,
   reject,
 } from './http';
@@ -47,6 +48,8 @@ async function handle(
   }
   if (path.startsWith('/auth/')) {
     if (request.method !== 'POST') return reject(404, 'not_found');
+    if (path.endsWith(':signUp') && !(await operationOpen(env, 'signup')))
+      return reject(503, 'signup_stopped');
     await rate(env, 'identity-provider', 90);
     const reply = await env.IDENTITY.fetch(
       new Request('https://isolated-auth.invalid' + path, {
@@ -96,6 +99,13 @@ async function handle(
     const essentialReversal =
       request.method === 'DELETE' ||
       (request.method === 'PUT' && /^\/v1\/members\/[^/]+\/block$/.test(path));
+    if (!essentialReversal && path !== '/v1/reports') {
+      const lane = path.startsWith('/v1/uploads/')
+        ? 'photo-upload'
+        : 'community-write';
+      if (!(await operationOpen(env, lane)))
+        return reject(503, 'community_lane_stopped');
+    }
     if (!essentialReversal) await writeBudget(env);
   }
 

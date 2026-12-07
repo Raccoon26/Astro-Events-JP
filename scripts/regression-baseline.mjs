@@ -7,6 +7,13 @@ export function regressionFileMatches(path, expected) {
     .digest('hex');
   return (
     actual === expected ||
+    // R08 uses the verified checkout drive instead of an E-only temporary
+    // directory. All six safety tests and their assertions are unchanged.
+    (path === 'tests/local-safety.test.mjs' &&
+      expected ===
+        'e85cfb233577d4ce7f1b920975de8f80f9bb1f5df9f32146f7028c5ca0c9e0ea' &&
+      actual ===
+        '92432142952e4d8c720c49611921d43563db2b5276af137354e31ccea7c928d2') ||
     // DEV06R changed fixture preparation only. It still inserts the same 5,000
     // review rows and tests the same lookup, read budget and 30s deadline.
     (path === 'tests/posts-integration.test.mjs' &&
