@@ -102,19 +102,23 @@ it('keeps the two deployment candidates route-less, schedule-less and unbound', 
     expect(compatibility_date).toBe('2026-11-11');
     expect(deployment).toEqual({
       name,
+      ...(file === 'collector'
+        ? { compatibility_flags: ['global_fetch_strictly_public'] }
+        : {}),
       workers_dev: false,
       preview_urls: false,
       routes: [],
       triggers: { crons: [] },
     });
-    candidates.push(
-      await build({
+    candidates.push({
+      compatibilityFlags: config.compatibility_flags,
+      bundle: await build({
         entryPoints: [`trials/r10br2/${main}`],
         bundle: true,
         format: 'esm',
         write: false,
       }),
-    );
+    });
   }
   expect(
     (await disabled.fetch(new Request('https://example.org/'))).status,
@@ -129,14 +133,15 @@ it('keeps the two deployment candidates route-less, schedule-less and unbound', 
     throw Error('No external I/O');
   });
   const [collector, fixture] = candidates.map(
-    (candidate) =>
+    ({ bundle, compatibilityFlags }) =>
       new Miniflare(
         convertV4MiniflareOptions({
           modules: true,
           host: '127.0.0.1',
           port: 0,
           compatibilityDate: '2026-11-11',
-          script: candidate.outputFiles[0].text,
+          compatibilityFlags,
+          script: bundle.outputFiles[0].text,
           outboundService: outbound,
         }),
       ),

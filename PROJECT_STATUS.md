@@ -1,3 +1,7 @@
+# DEV-R10BR3 Cloudflare Free 무인 실증 사전 검사
+
+지정된 합성 HTTPS 범위의 Profile B와 제한 원격 시험에 대한 사용자 승인을 확인했다. 기존 계정의 Worker·Cron·D1 인벤토리와 UTC 일간 사용량을 읽었다. 전용 수집 Worker에서 공개 HTTPS 라우팅 옵션을 검토했으며, 계정의 무료 사용 여유와 시험용 DNS·Route를 검증하기 전 원격 시험과 PC 종료 일정은 보류한다. **READY_WITH_LIMITATIONS**. [사전 검사와 시험 판정](docs/dev-r10br3/README.md)
+
 # DEV-R10BR2 제한 원격 실증 준비
 
 Cloudflare Free 시험 Worker와 합성 endpoint의 격리 후보, 3슬롯·12요청 제한, 보안 및 원격 실행의 독립 승인서를 작성했다. **READY_WITH_LIMITATIONS**. 실제 관리형 HTTPS·PC 종료·공식 CPU는 미실증이다. PR #52는 Draft이며 Profile A와 DEV-R02 판정을 유지한다. [범위와 근거](docs/dev-r10br2/README.md)
