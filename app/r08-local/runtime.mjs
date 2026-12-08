@@ -27,6 +27,7 @@ export async function isolatedAdmin({
   memberDecoder,
   meterEffectGate,
   globalEmergency,
+  finance,
 } = {}) {
   preflight();
   if (!Number.isSafeInteger(port) || port < 1024 || port > 65535)
@@ -100,6 +101,7 @@ export async function isolatedAdmin({
       fixtureAds,
       usage: observation,
       globalEmergency,
+      finance,
       ...(allowCreative
         ? {
             creative: {

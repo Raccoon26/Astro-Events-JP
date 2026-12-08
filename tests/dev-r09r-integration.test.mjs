@@ -119,6 +119,33 @@ it('freezes ordinary reservations when measured work exceeds its bound and retai
     .run();
 });
 
+it('writes one atomic receipt for concurrent identical results and keeps reservations charged', async () => {
+  const { budget, studio } = fixture;
+  expect(await budget.settle('no-such-reservation', 'uncertain')).toBe(
+    'missing',
+  );
+  const cost = { d1Reads: 10, d1Writes: 2 };
+  expect(await budget.reserve('one-receipt', 'member', cost)).toEqual({
+    state: 'reserved',
+  });
+  const attempts = await Promise.all([
+    budget.settle('one-receipt', 'completed', { d1Reads: 5 }),
+    budget.settle('one-receipt', 'completed', { d1Reads: 5 }),
+  ]);
+  expect(attempts.sort()).toEqual(['completed', 'duplicate']);
+  expect(await budget.settle('one-receipt', 'uncertain')).toBe('conflict');
+  expect(await budget.reserve('one-receipt', 'member', cost)).toEqual({
+    state: 'duplicate',
+  });
+  const stored = await studio.db
+    .prepare(
+      "SELECT amounts,actual FROM r09_reservation JOIN r09_receipt USING(id) WHERE id='one-receipt'",
+    )
+    .first();
+  expect(JSON.parse(stored.amounts)).toMatchObject(cost);
+  expect(JSON.parse(stored.actual)).toEqual({ d1Reads: 5 });
+});
+
 it('returns detached member response bytes after the workerd operation has settled', async () => {
   const response = await fixture.memberFetch(
     'http://localhost/v1/session/firebase',

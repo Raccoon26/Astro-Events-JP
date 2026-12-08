@@ -1,5 +1,6 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { grant } from '../app/r07-local/fixtures';
 import { isolatedAdmin, seedAdmin } from '../app/r08-local/runtime.mjs';
 
 let fixture;
@@ -77,6 +78,13 @@ describe('R08 isolated console and placement contracts', () => {
       usage: () => observation,
       sources: [],
       all: false,
+      finance: {
+        provenance: 'synthetic',
+        plan: 'free',
+        forecastAdYen: 9000,
+        billedCostYen: 100,
+        paidAdYen: 0,
+      },
     });
     for (const role of [
       'system',
@@ -116,6 +124,25 @@ describe('R08 isolated console and placement contracts', () => {
     expect((await admin('audit', { role: 'community' })).status).toBe(403);
     expect((await admin('staff', { role: 'promotion' })).status).toBe(403);
     expect((await admin('dashboard', { role: 'system' })).status).toBe(200);
+  });
+
+  it('labels synthetic finance and calculates coverage only from a payout and bill', async () => {
+    expect((await admin('budget')).status).toBe(401);
+    expect((await admin('budget', { role: 'community' })).status).toBe(403);
+    const response = await admin('budget', { role: 'system' });
+    expect(response.status).toBe(200);
+    const data = await response.json();
+    expect(data.finance).toMatchObject({
+      provenance: 'synthetic',
+      plan: 'free',
+      forecastAdYen: 9000,
+      billedCostYen: 100,
+      finalizedAdYen: null,
+      paidAdYen: 0,
+      cashNetYen: -100,
+      coveragePercent: 0,
+      planChangeRequiresApproval: true,
+    });
   });
 
   it('checks the exact request origin for mutations and rejects stale sessions', async () => {
@@ -281,6 +308,34 @@ describe('R08 isolated console and placement contracts', () => {
     ).toEqual([]);
     now += 6001;
     expect((await publicSlots(context)).ads[0].kind).toBe('house');
+  });
+
+  it('checks commercial and app disclosure from one catalog reservation', async () => {
+    const { db, catalog, sample, seedOne, clock } = fixture.studio;
+    const allowed = sample('news', { id: 'r10a-commercial' });
+    allowed.content.textRights.push(
+      grant('republish', 'ad-app'),
+      grant('commercial', 'ad-app'),
+    );
+    await seedOne(catalog, allowed);
+    const day = new Date(clock()).toISOString().slice(0, 10);
+    const reads = () =>
+      db
+        .prepare('SELECT reads FROM r04_usage WHERE day=?')
+        .bind(day)
+        .first('reads');
+    const before = (await reads()) ?? 0;
+    const eligible = await publicSlots(
+      'surface=detail&content=r10a-commercial',
+    );
+    expect(eligible.ads).toHaveLength(2);
+    expect(await reads()).toBe(before + 1);
+    const restricted = await publicSlots(
+      'surface=detail&content=r07-official-photo',
+    );
+    expect(restricted.ads).toEqual([]);
+    expect(restricted.notice.kind).toBe('maintenance');
+    expect(await reads()).toBe(before + 2);
   });
 
   it('counts duplicate receipt events once per type across batches without personal fields', async () => {

@@ -74,8 +74,24 @@ const labels = {
   primary_source: '主な情報源',
   published: '公開日',
   change: '変更内容',
+  forecastCostYen: '今月の予測費用（円）',
+  billedCostYen: '今月の請求額（円）',
+  forecastAdYen: '広告収益の予測（円）',
+  finalizedAdYen: '確定した広告収益（円）',
+  paidAdYen: '入金済み広告収益（円）',
+  cashNetYen: '今月の入金・請求差額（円）',
+  coveragePercent: '費用充当率（%）',
+  nextMonthCostYen: '翌月の予測費用（円）',
+  storageGrowthBytes: '保存容量の増加（バイト）',
+  plan: '料金プラン',
+  provenance: '数値の出所',
+  planChangeRequiresApproval: '料金プラン変更は承認が必要',
 };
 const values = {
+  manual: '手入力',
+  unavailable: '確認できません',
+  free: '無料',
+  paid: '有料',
   all: '全機能（共通停止）',
   system: 'システム管理者',
   source: '情報源審査',
@@ -1211,7 +1227,7 @@ async function render() {
     else if (key === 'budget')
       screen.append(
         panel(
-          '月間追加費用目標 ¥0',
+          '初期の月間追加費用目標 ¥0',
           element(
             'p',
             '使用量が確認できない場合、広告と新規の任意配信作業を制限します。',
@@ -1227,6 +1243,7 @@ async function render() {
             'status',
           ]),
         ),
+        panel('月次費用と広告収益', details(data.finance)),
       );
     else if (key === 'audit')
       screen.append(

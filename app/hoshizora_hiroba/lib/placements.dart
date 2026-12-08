@@ -221,7 +221,7 @@ class PlacementSlot extends ConsumerWidget {
         ModalRoute.isCurrentOf(context) == false) {
       return const SizedBox.shrink();
     }
-    final value = ref.watch(placementsProvider(scope)).value?[position];
+    final value = ref.watch(placementsProvider(scope)).asData?.value[position];
     if (value == null) return const SizedBox.shrink();
     return _PlacementCard(
       key: ValueKey((position, value.receipt, value.title, value.until)),

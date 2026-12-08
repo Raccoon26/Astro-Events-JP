@@ -119,20 +119,14 @@ export class AstronomyCatalog {
   }
 
   private async reservation(kind: keyof typeof caps, at: number) {
-    if (
-      (await this.sql('SELECT mode FROM r04_identity').first('mode')) !==
-      fixture
-    )
-      return 'catalog-identity';
     const day = new Date(at).toISOString().slice(0, 10);
-    const count = (await this.sql(
-      'SELECT writes,reads,protection FROM r04_usage WHERE day=?',
+    const count = await this.sql(
+      `SELECT i.mode,COALESCE(u.writes,0) AS writes,COALESCE(u.reads,0) AS reads,
+      COALESCE(u.protection,0) AS protection FROM r04_identity i
+      LEFT JOIN r04_usage u ON u.day=?`,
       day,
-    ).first<Record<keyof typeof caps, number>>()) ?? {
-      writes: 0,
-      reads: 0,
-      protection: 0,
-    };
+    ).first<Record<keyof typeof caps, number> & { mode: string }>();
+    if (count?.mode !== fixture) return 'catalog-identity';
     if (count[kind] >= caps[kind]) return 'catalog-quota';
     if (!catalogAllowance(this.observe(), count, kind, at))
       return 'catalog-budget';
@@ -847,7 +841,7 @@ export class AstronomyCatalog {
   async detail(id: string, channel: 'app' | 'ad-app' = 'app') {
     return (await this.detailResult(id, channel)).content;
   }
-  async detailResult(id: string, channel: 'app' | 'ad-app' = 'app') {
+  private async currentDetail(id: string) {
     const at = this.clock(),
       now = new Date(at).toISOString();
     if (!contentId(id)) return { state: 'missing', content: null } as const;
@@ -866,7 +860,12 @@ export class AstronomyCatalog {
       now,
       at,
     ).first<Row>();
-    const g = row && this.verifiedRow(row);
+    return { state: 'loaded', row: row && this.verifiedRow(row) } as const;
+  }
+  async detailResult(id: string, channel: 'app' | 'ad-app' = 'app') {
+    const result = await this.currentDetail(id);
+    if (result.state !== 'loaded') return result;
+    const g = result.row;
     const content = g?.verified
       ? this.project(
           g.verified,
@@ -876,6 +875,17 @@ export class AstronomyCatalog {
         )
       : null;
     return { state: content ? 'available' : 'missing', content } as const;
+  }
+  /** Both rights decisions come from the same current revision. */
+  async advertisingPair(id: string) {
+    const result = await this.currentDetail(id);
+    if (result.state !== 'loaded' || !result.row?.verified) return null;
+    const { verified, extra } = result.row;
+    const now = new Date(this.clock()).toISOString();
+    const allowed = this.project(verified, extra, 'ad-app', now);
+    if (!allowed) return null;
+    const ordinary = this.project(verified, extra, 'app', now);
+    return ordinary ? { ordinary, allowed } : null;
   }
   async marker(id: string) {
     const at = this.clock(),

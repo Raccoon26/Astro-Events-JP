@@ -1,3 +1,7 @@
+# DEV-R10A 비용 최적화와 운영 실증 준비
+
+격리 카탈로그와 광고 적격성의 D1 접근을 줄였고 광고 수익·비용의 출처를 분리했다. 현재 운영 채택은 보류다. DEV-R10A는 사용자 검토용 Draft이며 R10B 이후 운영 승인과 실제 시험은 독립 단계다. [최적화와 검증](docs/dev-r10a/README.md) · [비용·손익](docs/dev-r10a/cost.md) · [원격 읽기](docs/dev-r10a/remote-audit.md) · [단계별 승인](docs/dev-r10a/rehearsals.md)
+
 # DEV-R09R2 통합 검증
 
 관리자 보호 작업과 기존 독립 실행기의 공통 예약, 다중 실행기 정지 장벽 및 분리 복구를 보강했다. 실제 운영 전환은 보류다. PR #50의 정확한 HEAD의 품질 검사와 장시간 검증을 별도로 확인한다. [통합과 재개](docs/dev-r09r2/README.md) · [경로 감사](docs/dev-r09r2/audit.md) · [비용](docs/dev-r09r2/cost.md)
