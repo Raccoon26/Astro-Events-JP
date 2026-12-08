@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs';
+import { build } from 'esbuild';
 import { convertV4MiniflareOptions, Miniflare } from 'miniflare';
 import { afterAll, beforeAll, beforeEach, expect, it, vi } from 'vitest';
 import {
@@ -87,6 +88,7 @@ const count = (table) =>
   db.prepare(`SELECT COUNT(*) AS n FROM ${table}`).first('n');
 
 it('keeps the two deployment candidates route-less, schedule-less and unbound', async () => {
+  const candidates = [];
   for (const [file, name] of [
     ['collector', 'astro-r10br2-trial'],
     ['endpoint', 'astro-r10br2-fixture'],
@@ -96,7 +98,7 @@ it('keeps the two deployment candidates route-less, schedule-less and unbound', 
     );
     const { $schema, main, compatibility_date, ...deployment } = config;
     expect($schema).toContain('wrangler/config-schema.json');
-    expect(main).toContain('/src/unattended/trial-');
+    expect(main).toBe(`${file}.ts`);
     expect(compatibility_date).toBe('2026-11-11');
     expect(deployment).toEqual({
       name,
@@ -105,6 +107,14 @@ it('keeps the two deployment candidates route-less, schedule-less and unbound', 
       routes: [],
       triggers: { crons: [] },
     });
+    candidates.push(
+      await build({
+        entryPoints: [`trials/r10br2/${main}`],
+        bundle: true,
+        format: 'esm',
+        write: false,
+      }),
+    );
   }
   expect(
     (await disabled.fetch(new Request('https://example.org/'))).status,
@@ -115,7 +125,37 @@ it('keeps the two deployment candidates route-less, schedule-less and unbound', 
       .prepare('SELECT count(started_at) AS n FROM r10br2_slots')
       .first('n'),
   ).toBe(0);
-});
+  const outbound = vi.fn(async () => {
+    throw Error('No external I/O');
+  });
+  const [collector, fixture] = candidates.map(
+    (candidate) =>
+      new Miniflare(
+        convertV4MiniflareOptions({
+          modules: true,
+          host: '127.0.0.1',
+          port: 0,
+          compatibilityDate: '2026-11-11',
+          script: candidate.outputFiles[0].text,
+          outboundService: outbound,
+        }),
+      ),
+  );
+  try {
+    const worker = await collector.getWorker();
+    await worker.scheduled({ cron: CRON, scheduledTime: new Date(first) });
+    expect((await collector.dispatchFetch('https://example.org/')).status).toBe(
+      404,
+    );
+    expect(
+      (await fixture.dispatchFetch(`https://example.org${trialRssPath}`))
+        .status,
+    ).toBe(404);
+    expect(outbound).not.toHaveBeenCalled();
+  } finally {
+    await Promise.all([collector.dispose(), fixture.dispose()]);
+  }
+}, 15_000);
 
 it('serves only fixed, query-free HTTPS requests to synthetic RSS and robots', async () => {
   const get = (url, init) =>
