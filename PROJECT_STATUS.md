@@ -1,3 +1,7 @@
+# DEV-R10BR 공식 정보원 전용 Cloudflare HTTPS
+
+기존 독립 피어·DNS·TLS 검증을 Profile A로 보존한다. Profile B는 별도의 Cloudflare 관리형 HTTPS 신뢰 모델이며, 고정 RSS와 DNS 사전 검사·리다이렉트 거부·R02/R03 검역을 격리 시험했다. **ALTERNATIVE_TRANSPORT_READY_FOR_SECURITY_REVIEW**. 기존 보안 정책에 대한 범위 한정 승인과 PC 종료 원격 실증은 보류다. [보안 모델](docs/dev-r10br/README.md) · [실증 게이트](docs/dev-r10br/free-and-trial.md)
+
 # DEV-R10B Cloudflare Free 단독 실증 준비
 
 Cloudflare Free를 단독 자동 수집 대상으로 선정했다. 기존 R02 작업의 슬롯·승인·예산을 격리 환경에서 재사용한다. 로컬 workerd의 TCP 피어 필드가 연결 입력을 되돌려 관리형 운영의 실제 피어 검증을 입증할 수 없다. 실제 수집 및 PC 종료 실증은 **BLOCKED**이고 기존 Worker fail-closed를 유지한다. R02의 역사적 격리 판정은 `READY_FOR_CONTROLLED_TEST`다. [구현과 판정](docs/dev-r10b/README.md)

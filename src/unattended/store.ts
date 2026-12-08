@@ -142,7 +142,7 @@ export class IsolatedCollectionStore {
       SELECT ?,?,?,?,?,?,?,?,? WHERE (SELECT COUNT(*) FROM r02_attempts WHERE day=?)=?
         AND (SELECT COUNT(*) FROM r02_attempts WHERE lane=? AND slot=?)=?
         AND (?=1 OR EXISTS(SELECT 1 FROM r02_attempts
-          WHERE lane=? AND slot=? AND attempt=? AND
+          WHERE lane=? AND slot=? AND attempt=? AND source_id=? AND fingerprint=? AND
           ((state='leased' AND lease_until<=?) OR (state='retry' AND retry_at<=?))))
         AND NOT EXISTS(SELECT 1 FROM r02_attempts WHERE lane=? AND state='leased' AND lease_until>?)
         AND NOT EXISTS(SELECT 1 FROM r02_attempts WHERE source_id=? AND started>?)
@@ -168,6 +168,8 @@ export class IsolatedCollectionStore {
       scope.lane,
       slot,
       attempt - 1,
+      scope.sourceId,
+      scope.approval,
       now,
       now,
       scope.lane,
@@ -296,11 +298,20 @@ export class IsolatedCollectionStore {
     wire: string,
     keys: ReadonlyMap<string, KeyScope>,
     now: number,
+    exactScope?: Pick<Capture, 'lane' | 'kind' | 'sourceId' | 'url'>,
   ) {
     await this.ready();
     const opened = await openCapture(wire, keys, now);
     if (!opened) return 'invalid-signature' as const;
     const { capture, bodyHash } = opened;
+    if (
+      exactScope &&
+      (capture.lane !== exactScope.lane ||
+        capture.kind !== exactScope.kind ||
+        capture.sourceId !== exactScope.sourceId ||
+        capture.url !== exactScope.url)
+    )
+      return 'scope-held' as const;
     const grant = await this.statement(
       `SELECT origin,paths FROM r02_grants
       WHERE source_id=? AND lane=? AND fingerprint=? AND kind=? AND deadline>? AND revoked=0`,

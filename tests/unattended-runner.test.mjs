@@ -257,6 +257,42 @@ describe('isolated scheduled acquisition and intake', () => {
       await worker.tick(event, initial + period, metrics(), signal()),
     ).toMatchObject({ state: 'captured' });
   });
+  it('keeps a recovered lane slot bound to its original source and approval', async () => {
+    const original = await context(event);
+    expect(
+      await store.claim(original, now, initial, 1, metrics()),
+    ).toMatchObject({ state: 'claimed' });
+    now += 61_000;
+    const other = 'other-event-fixture';
+    await db
+      .prepare(
+        'INSERT INTO r02_grants (source_id,lane,fingerprint,deadline,origin,paths,kind) SELECT ?,lane,fingerprint,deadline,origin,paths,kind FROM r02_grants WHERE source_id=?',
+      )
+      .bind(other, original.sourceId)
+      .run();
+    expect(
+      await store.claim(
+        { ...original, sourceId: other },
+        now,
+        initial,
+        1,
+        metrics(),
+      ),
+    ).toMatchObject({ code: 'claim-fenced' });
+    const reapproved = { ...original, approval: 'b'.repeat(64) };
+    await db
+      .prepare('UPDATE r02_grants SET fingerprint=? WHERE source_id=?')
+      .bind(reapproved.approval, reapproved.sourceId)
+      .run();
+    expect(
+      await store.claim(reapproved, now, initial, 1, metrics()),
+    ).toMatchObject({ code: 'claim-fenced' });
+    expect(await qty(db, 'r02_attempts')).toBe(1);
+    now = initial + period;
+    expect(await store.claim(reapproved, now, now, 1, metrics())).toMatchObject(
+      { state: 'claimed' },
+    );
+  });
   it('honors Retry-After across slots and keeps the event lane independent', async () => {
     const throttle = fixtureTransport((url) => {
       now += 1050;

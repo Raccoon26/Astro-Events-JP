@@ -25,4 +25,6 @@ DEV-R10의 운영 준비 및 승인 순서는 R10A 비용·운영 준비, R10B �
 
 DEV-R10B의 관리형 실행 후보는 Cloudflare Free 단독으로 변경됐다. Cloud Run Jobs와 Scheduler는 역사적 비교 자료로 보존한다. 실제 피어 확인, 원래 호스트 TLS/SNI, 0엔 Free 계정 및 PC 종료 증거가 충족돼야 실증할 수 있다. [R10B 운영 게이트](docs/dev-r10b/controlled-test.md)
 
+DEV-R10BR은 위의 엄격한 요건을 Profile A로 보존하고, 고정 공식 출처를 대상으로 Cloudflare 관리형 HTTPS를 신뢰하는 Profile B를 별도 검토한다. Profile B는 적용 범위의 보안 정책 변경 승인과 실제 계정·CPU·권한·PC 종료 실증을 모두 요구한다. [Profile B 검토](docs/dev-r10br/README.md)
+
 단계별 전용 브랜치에서 계약/구현/회귀 fixture 및 근거를 같은 PR로 제출한다. DB 변경은 독립 additive migration PR, 스키마 읽기 호환·정지 스위치부터 검증한다. Foundation 업데이트는 버전 전용 PR, 디자인은 승인된 v2 디렉터리로 분리한다. 소스 승인, 실측용 임시 staging, 원격 migration/rollback, Telegram/Reports 시험, 앱 자격·스토어·광고·production은 각기 다른 승인 항목이다. CI 완료만으로 운영 상태를 바꾸지 않는다. main 병합의 기존 staging 자동 배포 효과를 검토한 뒤 보호 조건을 지켜 병합한다.
