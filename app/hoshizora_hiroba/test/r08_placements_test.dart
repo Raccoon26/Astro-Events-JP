@@ -95,6 +95,33 @@ void main() {
     expect(find.text('通常のコンテンツ'), findsOneWidget);
   });
 
+  testWidgets('a failed mock banner provider leaves content usable', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          placementsProvider(homePlacements).overrideWith(
+            (ref) async => throw StateError('mock ad service unavailable'),
+          ),
+        ],
+        child: const MaterialApp(
+          home: Scaffold(
+            body: Column(
+              children: [
+                PlacementSlot(homePlacements, PlacementPosition.bottom),
+                Text('通常のコンテンツ'),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byType(Card), findsNothing);
+    expect(find.text('通常のコンテンツ'), findsOneWidget);
+  });
+
   testWidgets('preview labels differentiate notices from exactly two ads', (
     tester,
   ) async {

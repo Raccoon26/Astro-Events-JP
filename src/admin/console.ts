@@ -54,6 +54,7 @@ type Options = {
   fixtureAds: boolean;
   usage: () => UsageObservation | undefined;
   creative?: CreativeOptions;
+  finance?: FinancialObservation;
   globalEmergency?: {
     emergencyStatus(): { item: unknown; approvals: unknown[] };
     emergency(
@@ -63,6 +64,44 @@ type Options = {
     ): boolean | string;
   };
 };
+
+type FinancialObservation = {
+  provenance: 'manual' | 'synthetic';
+  plan: 'free' | 'paid';
+  forecastCostYen?: number;
+  billedCostYen?: number;
+  forecastAdYen?: number;
+  finalizedAdYen?: number;
+  paidAdYen?: number;
+  nextMonthCostYen?: number;
+  storageGrowthBytes?: number;
+};
+
+function financeView(input?: FinancialObservation) {
+  const integer = (value: number | undefined) =>
+    typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
+      ? value
+      : null;
+  const billed = integer(input?.billedCostYen);
+  const paid = integer(input?.paidAdYen);
+  return {
+    provenance: input?.provenance ?? 'unavailable',
+    plan: input?.plan ?? null,
+    forecastCostYen: integer(input?.forecastCostYen),
+    billedCostYen: billed,
+    forecastAdYen: integer(input?.forecastAdYen),
+    finalizedAdYen: integer(input?.finalizedAdYen),
+    paidAdYen: paid,
+    cashNetYen: paid === null || billed === null ? null : paid - billed,
+    coveragePercent:
+      paid === null || billed === null || billed === 0
+        ? null
+        : Math.round((paid / billed) * 100),
+    nextMonthCostYen: integer(input?.nextMonthCostYen),
+    storageGrowthBytes: integer(input?.storageGrowthBytes),
+    planChangeRequiresApproval: true,
+  };
+}
 
 const fingerprint = /^[a-f0-9]{64}$/;
 const boundedId = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,79}$/;
@@ -596,7 +635,12 @@ export async function consoleFixture(options: Options) {
         if (reading) return dashboard();
         break;
       case 'budget':
-        if (reading) return json({ items: budget().metrics, yenGoal: 0 });
+        if (reading)
+          return json({
+            items: budget().metrics,
+            yenGoal: 0,
+            finance: financeView(options.finance),
+          });
         break;
       case 'audit':
         if (reading) {

@@ -117,7 +117,7 @@ export class Placements {
   constructor(
     readonly db: D1Database,
     readonly clock: () => number,
-    readonly catalog: Pick<AstronomyCatalog, 'detail'>,
+    readonly catalog: Pick<AstronomyCatalog, 'advertisingPair'>,
     readonly signingKey: CryptoKey,
     readonly adsAvailable: () => Promise<boolean>,
   ) {}
@@ -136,10 +136,9 @@ export class Placements {
   private async adAllowed(content: string | null) {
     if (!(await this.adsAvailable())) return false;
     if (!content) return true;
-    const allowed = await this.catalog.detail(content, 'ad-app');
-    if (!allowed) return false;
-    const ordinary = await this.catalog.detail(content, 'app');
-    if (!ordinary || ordinary.revision !== allowed.revision) return false;
+    const pair = await this.catalog.advertisingPair(content);
+    if (!pair) return false;
+    const { allowed, ordinary } = pair;
     const eligible = (id: string) =>
       allowed.media.some(
         (asset) =>

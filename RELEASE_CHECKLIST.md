@@ -1,5 +1,7 @@
 # DEV 완료 체크리스트
 
+DEV-R10A는 Draft로 제출한다. 기존 CI/보호 조건과 비용·모의 검증을 대조하고 자동 병합이나 원격 변경을 실행하지 않는다. 관리형 실행, staging 스키마·API·공식 CPU, 정보원·Telegram, 기기·인증, 실제 스토어·운영과 결제는 R10B–F 각각의 사용자 승인 및 증거가 필요하다. [단계별 출시 게이트](docs/dev-r10a/rehearsals.md)
+
 DEV06 추가 조건: 기존597개 목적/0001~0007 hash, 13종 A/B copy 동등성, Private Issue fail-closed, callback actor/chat/message/버전/만료/CAS, 부분 전달·uncertain·lease·rollback·재조정, native D1/workerd, CLI Dry Run, 신규0008 로컬 ledger/FK/quick_check, 샘플 재현성과 전체 check를 확인한다. 실제 발송0/remote migration0/production 변경0을 감사한다. R17/R18의 실제 수신과 전체 CPU는 별도 승인 미검증으로 남긴다. complete:dev·최신 HEAD CI·보호 준수 squash·main fast-forward·clean 확인은 생략하지 않는다.
 
 > DEV-01R 현재 결과(2026-11-13 JST): staging·production 원격 Worker/D1·마이그레이션·staging 복구/rollback·Health/Cron·실제 CPU·승인된 Actions 배포를 검증했다. [원격 검증 결과](DEV01R_REMOTE_REPORT.md)가 최신 근거이며 아래 DEV01~03 당시의 보류 기록은 이력이다. 수집·알림=false, active0, production Cron0. 최종 문서 PR/CI/병합/main SHA는 E 완료 보고서 기준이다.

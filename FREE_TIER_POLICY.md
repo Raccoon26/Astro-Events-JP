@@ -1,5 +1,9 @@
 # 무료 운영 정책
 
+## DEV-R10A 이후 운영비 기준
+
+초기 서버·클라우드는 가능한 한 월 0엔이며 모든 일반 사용자 기능은 무료다. 이후 실제 지급된 광고 순수익과 운영 여유가 확인되면 사용자가 별도 승인한 최소 비용의 인프라를 검토한다. 자동 유료 전환·결제·상한 변경은 금지한다. 기존 Free 및 프로젝트 보호 상한, 이벤트 예약, 공식 CPU 목표는 그대로다. 이전 DEV 수치는 측정 당시 기록이다. [현재 비용·손익 기준](docs/dev-r10a/cost.md) · [출시 승인안](docs/dev-r10a/rehearsals.md)
+
 ## DEV06 전달 예산
 
 2026-11-18 [D1 공식 한도](https://developers.cloudflare.com/d1/platform/limits/)를 확인했다. Free invocation 쿼리 상한50에서 db.batch는 호출 하나로 계산하며 statement 수/rows read/write 비용은 따로 집계한다. 단계를 독립 invocation으로 실행하고 각 enqueue 페이지는 최대2부분, 목록50행, 요청 최대3/단계·총512/모의일·채널1초 간격/최대3회 retry를 보수적으로 예약한다. 계정 사용량을 모르면 기존 budget guard가 실행을 거부한다. 실제 제공자 quota가 늘어난다고 해석하지 않는다.
