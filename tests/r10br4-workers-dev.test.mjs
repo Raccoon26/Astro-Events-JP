@@ -67,9 +67,9 @@ const arm = (mode, time = slot - 10_000) =>
     .run();
 const result = () =>
   db.prepare('SELECT * FROM r10br4_result WHERE slot=?').bind(slot).first();
-const run = (io, cron = exactTrialCron(slot)) =>
+const run = (io, scheduledTime = slot, cron = exactTrialCron(slot)) =>
   workersDevTrial(io, () => slot + 2500).scheduled(
-    { cron, scheduledTime: slot },
+    { cron, scheduledTime },
     env,
   );
 
@@ -185,13 +185,13 @@ it('keeps public ingress, stale authorization, cancellation and the independent 
       .status,
   ).toBe(404);
   await arm('pc-off');
-  await run(io, '0 */3 * * *');
+  await run(io, slot - 60_000, '0 */3 * * *');
   expect(await result()).toBeNull();
   await db.prepare('UPDATE r10br2_control SET stopped=1').run();
-  await run(io);
+  await run(io, slot + 1234, '40 15 8 DEC *');
   expect(await result()).toBeNull();
   await db.prepare('UPDATE r10br2_control SET stopped=0').run();
-  await run(io);
+  await run(io, slot + 1234, '40 15 8 DEC *');
   expect(await result()).toMatchObject({ result: 'cron-only' });
   expect(io.resolve).not.toHaveBeenCalled();
   expect(io.fetch).not.toHaveBeenCalled();

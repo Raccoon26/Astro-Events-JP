@@ -10,6 +10,8 @@
 
 ## 실행·증거
 
+첫 원격 Cron 호출은 공급자에서 성공으로 집계됐으나 수집 Worker는 D1 슬롯을 claim하기 전에 종료됐다. DNS·HTTPS·검역은 수행되지 않았다. 후속 Worker는 공급자 이벤트의 시각을 UTC 분으로 정규화하고, 공개되지 않는 예약 핸들러와 사전 승인한 정확한 D1 슬롯으로 실행 범위를 제한한다. 예약 문자열의 표현에 의존하지 않는다.
+
 사용자는 Billing 화면의 Workers Free Active를 확인했다. 기존 R2 구독을 연결하지 않는다. 시험에서 두 Worker와 시험 Cron 최대 1개, 격리 D1 최대 1개를 사용한다. Cloudflare Observability 로그 수집은 시험 구성에서 비활성이다. 공급자 Workers·D1 집계로 사용량을, 격리 D1 슬롯과 결과로 실제 실행 시각을 대조한다. 해당 공급자 안전 한도 외 유료 플랜 전환이나 과금 작업은 없다. [Workers Free 한도](https://developers.cloudflare.com/workers/platform/limits/) · [Cron UTC와 전파](https://developers.cloudflare.com/workers/configuration/cron-triggers/)
 
 실제 예약 한 건씩 설정하고 UTC의 월·일·시·분과 일치하는 슬롯만 받아들인다. 현재 UTC 일자에 30분 이내에 준비한 승인 레코드, 원자적 슬롯 claim, 지속 정지를 확인한다. 슬롯 최대 3개, 슬롯당 HTTPS 4건 상한과 총 12건, DNS 최대 24회, 단일 요청 5초, 작업 30초, 응답 256 KiB를 적용한다. 고정 합성 문서를 Ed25519로 서명·검증하고 실제 공급자의 최신 권리를 의미하지 않는 격리 검역 영수증만 저장한다. 게시, 알림, 운영 DB 연결과 실제 Source 접근은 하지 않는다.

@@ -327,12 +327,24 @@ export function workersDevTrial(
 ): ExportedHandler<TrialEnv> {
   return {
     fetch: () => new Response(null, { status: 404 }),
-    async scheduled(event, env) {
+    async scheduled(event, env, ctx) {
+      // Cloudflare can attach sub-minute precision or rewrite the trigger
+      // expression. The non-public scheduled handler and the exact pre-armed
+      // UTC minute in D1 are the authorization boundary.
+      const scheduledTime = Math.floor(event.scheduledTime / 60_000) * 60_000;
       await createTrialWorker(
         (run) => runTrial(run, env, io, now),
         now,
-        ({ cron, scheduledTime }) => cron === exactTrialCron(scheduledTime),
-      ).scheduled?.(event, env, {} as ExecutionContext);
+        ({ scheduledTime }) => exactTrialCron(scheduledTime) !== null,
+      ).scheduled?.(
+        {
+          cron: event.cron,
+          scheduledTime,
+          noRetry: () => event.noRetry(),
+        },
+        env,
+        ctx,
+      );
     },
   };
 }
