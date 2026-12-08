@@ -5,6 +5,7 @@ import {
   approvedRrsets,
   exactTrialCron,
   publicTrialIPv6,
+  trialDnsResolver,
   trialHostname,
   workersDevTrial,
   workersDevTrialSchema,
@@ -116,6 +117,53 @@ it('rejects the entire RRset if any answer is outside the trial address policy',
   }
   expect(() => approvedRrsets({ a: ['127.0.0.1'], aaaa: dual.aaaa })).toThrow();
   expect(() => approvedRrsets({ a: [], aaaa: [] })).toThrow();
+});
+
+it('accepts only complete DNS replies for the fixed hostname and requested type', async () => {
+  const answer = (type) => ({
+    Status: 0,
+    TC: false,
+    Question: [{ name: trialHostname, type }],
+    Answer: [
+      {
+        name: trialHostname + '.',
+        type,
+        data: type === 1 ? dual.a[0] : dual.aaaa[0],
+      },
+    ],
+  });
+  const wrap = (value) =>
+    new Response(JSON.stringify(value), {
+      headers: { 'Content-Type': 'application/dns-json' },
+    });
+  const signal = new AbortController().signal;
+  const fetcher = vi.fn(async (url) =>
+    wrap(answer(Number(url.searchParams.get('type')))),
+  );
+  await expect(trialDnsResolver(fetcher)(signal)).resolves.toEqual(dual);
+  expect(
+    fetcher.mock.calls.map(([url, options]) => [
+      url.hostname,
+      url.searchParams.get('name'),
+      options.redirect,
+    ]),
+  ).toEqual([
+    ['cloudflare-dns.com', trialHostname, 'error'],
+    ['cloudflare-dns.com', trialHostname, 'error'],
+  ]);
+  fetcher.mockImplementation(async (url) => {
+    const type = Number(url.searchParams.get('type'));
+    return wrap(type === 28 ? { ...answer(type), TC: true } : answer(type));
+  });
+  await expect(trialDnsResolver(fetcher)(signal)).rejects.toThrow();
+  fetcher.mockImplementation(async (url) => {
+    const type = Number(url.searchParams.get('type'));
+    return wrap({
+      ...answer(type),
+      Answer: [{ name: 'other.workers.dev.', type, data: dual.a[0] }],
+    });
+  });
+  await expect(trialDnsResolver(fetcher)(signal)).rejects.toThrow();
 });
 
 it('signs and quarantines the fixed feed once under duplicate scheduling', async () => {

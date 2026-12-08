@@ -1,8 +1,8 @@
-import { parseScienceDocument } from '../astronomy/ingestion/adapters';
 import { publicIPv4, USER_AGENT } from '../collection/policy';
 import { robotsPolicy } from '../collection/robots';
 import { decodeDocument, digest } from '../collection/text';
-import { CollectionError } from '../collection/types';
+import { CollectionError, DEFAULT_LIMITS } from '../collection/types';
+import { scanXmlEntries } from '../collection/xml';
 import { openCapture, sealCapture } from './envelope';
 import { trialRobots, trialRss, trialRssPath } from './trial-endpoint';
 import {
@@ -80,12 +80,16 @@ type TrialIo = {
   fetch(request: Request): Promise<Response>;
 };
 
-async function boundedText(response: Response, signal: AbortSignal) {
+async function boundedText(
+  response: Response,
+  signal: AbortSignal,
+  limit = maxBytes,
+) {
   const length = response.headers.get('Content-Length');
   const encoding = response.headers.get('Content-Encoding');
   if (encoding && encoding.toLowerCase() !== 'identity')
     throw new CollectionError('invalid-encoding');
-  if (length !== null && (!/^\d+$/.test(length) || Number(length) > maxBytes))
+  if (length !== null && (!/^\d+$/.test(length) || Number(length) > limit))
     throw new CollectionError('body-too-large');
   const reader = response.body?.getReader();
   if (!reader) throw new CollectionError('parse-error');
@@ -100,7 +104,7 @@ async function boundedText(response: Response, signal: AbortSignal) {
       signal.throwIfAborted();
       if (part.done) break;
       size += part.value.length;
-      if (size > maxBytes) throw new CollectionError('body-too-large');
+      if (size > limit) throw new CollectionError('body-too-large');
       chunks.push(part.value);
     }
   } catch (error) {
@@ -116,6 +120,82 @@ async function boundedText(response: Response, signal: AbortSignal) {
     offset += chunk.length;
   }
   return decodeDocument(bytes, response.headers.get('Content-Type') ?? '');
+}
+
+function dnsAddresses(payload: unknown, type: 1 | 28): string[] {
+  const same = (record: unknown) =>
+    record !== null &&
+    typeof record === 'object' &&
+    'name' in record &&
+    (record.name === trialHostname || record.name === trialHostname + '.') &&
+    'type' in record &&
+    record.type === type;
+  if (
+    payload === null ||
+    typeof payload !== 'object' ||
+    !('Status' in payload) ||
+    payload.Status !== 0 ||
+    !('TC' in payload) ||
+    payload.TC !== false ||
+    !('Question' in payload) ||
+    !Array.isArray(payload.Question) ||
+    payload.Question.length !== 1 ||
+    !same(payload.Question[0])
+  )
+    throw new CollectionError('dns-protection-unavailable');
+  if (!('Answer' in payload)) return [];
+  if (!Array.isArray(payload.Answer) || payload.Answer.length > 32)
+    throw new CollectionError('dns-protection-unavailable');
+  return payload.Answer.map((answer: unknown) => {
+    if (
+      !same(answer) ||
+      answer === null ||
+      typeof answer !== 'object' ||
+      !('data' in answer) ||
+      typeof answer.data !== 'string'
+    )
+      throw new CollectionError('dns-protection-unavailable');
+    return answer.data;
+  });
+}
+
+export function trialDnsResolver(fetcher: typeof fetch = fetch) {
+  return async (signal: AbortSignal): Promise<Rrsets> => {
+    const resolve = async (type: 1 | 28) => {
+      const url = new URL('https://cloudflare-dns.com/dns-query');
+      url.searchParams.set('name', trialHostname);
+      url.searchParams.set('type', String(type));
+      const response = await fetcher(url, {
+        method: 'GET',
+        redirect: 'error',
+        signal,
+        headers: {
+          Accept: 'application/dns-json',
+          'Accept-Encoding': 'identity',
+        },
+      });
+      if (
+        response.status !== 200 ||
+        response.redirected ||
+        (response.url && response.url !== url.href) ||
+        response.headers.get('Content-Type')?.split(';')[0]?.trim() !==
+          'application/dns-json'
+      ) {
+        void response.body?.cancel().catch(() => {});
+        throw new CollectionError('dns-protection-unavailable');
+      }
+      return dnsAddresses(
+        JSON.parse(await boundedText(response, signal, 8192)),
+        type,
+      );
+    };
+    try {
+      const [a, aaaa] = await Promise.all([resolve(1), resolve(28)]);
+      return { a, aaaa };
+    } catch {
+      throw new CollectionError('dns-protection-unavailable');
+    }
+  };
 }
 
 const activeSlot =
@@ -278,24 +358,25 @@ async function runTrial(
       opened.capture.approval !== approval
     )
       throw new CollectionError('policy-changed');
-    const parsed = parseScienceDocument(
+    if (
+      opened.capture.contentType.split(';')[0]?.trim() !== 'application/rss+xml'
+    )
+      throw new CollectionError('invalid-content-type');
+    const parsed = scanXmlEntries(
       opened.capture.content,
-      opened.capture.contentType,
-      feedUrl,
-      {
-        adapter: 'rss',
-        kinds: ['news'],
-        documentOrigin: origin,
-        documentPaths: [trialRssPath],
-        referenceHosts: [trialHostname],
-        imageHosts: [],
-        pageParameters: {},
-        sourceClass: 'institutional-release',
-      },
-      'news',
-      signal,
+      { limits: DEFAULT_LIMITS },
+      true,
     );
-    if (parsed.items.length !== 1 || parsed.nextUrl)
+    if (
+      parsed.root !== 'rss' ||
+      parsed.rootUri !== '' ||
+      parsed.entries.length !== 1 ||
+      parsed.total !== 1 ||
+      parsed.entries[0]?.name !== 'item' ||
+      parsed.entries[0].uri !== '' ||
+      parsed.truncated ||
+      parsed.next !== null
+    )
       throw new CollectionError('parse-error');
     await check();
     await db.batch([
@@ -305,7 +386,7 @@ async function runTrial(
             activeSlot +
             ')',
         )
-        .bind(id, wire, parsed.items.length, slot, arm.mode, arm.armed_at),
+        .bind(id, wire, parsed.entries.length, slot, arm.mode, arm.armed_at),
       record('signed-quarantine', v4, v6, id),
     ]);
   } catch (error) {
