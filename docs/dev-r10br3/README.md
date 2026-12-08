@@ -10,14 +10,14 @@
 
 ## 실행 직전 게이트
 
-| 확인 항목 | 근거와 중단 조건 |
-| --- | --- |
-| 계정과 0엔 | 해당 개인 계정의 현재 Workers Free 요금제와 당일 계정 전체 Observability·Workers·D1 사용량 및 잔여량을 읽는다. `default_usage_model=standard`와 zone의 Free Website 표시는 Workers 구독 증거에 포함하지 않는다. 관측 이벤트 카운터와 0.5GB/일 수집량을 구별한다. |
-| 이름과 DNS | Worker·Cron·D1 저장량 및 시험 이름을 점검하고, 별도 DNS·Route 읽기 권한으로 기존 레코드와 wildcard 충돌, 전용 Route 및 권한을 확인한다. 지정 이름의 공개 DNS `ENOTFOUND`는 zone 구성과 권한의 증거 범위에서 제외한다. |
-| 사용량 | Workers 24회 계획, 시험 슬롯 3개, 슬롯당 HTTPS 4회·전체 12회, DNS 24개, D1 60,000 읽기·2,400 쓰기 및 원장 최대 18행·6MB 예약이다. 사전 조회 및 종료 확인의 비용도 실제 작업 예산에 반영한다. 무료 초과와 신규 결제는 허용하지 않는다. |
-| 비활성 기본 구성 | 시험 collector와 endpoint에는 route, Cron, Preview, `workers.dev` 및 운영 바인딩이 없다. 예약 collector의 네트워크 어댑터는 Free/DNS 검증과 현재 시험 범위를 고정한 뒤 별도 시험 구성에만 연결한다. 운영 Worker에는 플래그를 추가하지 않았다. |
-| 시간과 증거 | 사용자 PC 종료 가능 시간을 기준으로 미래 슬롯을 확정한다. 사전 검사와 첫 연결 시험에 성공한 뒤 PC OFF 슬롯을 안내한다. 로컬 시간과 공급자 공식 CPU를 구분하며 최대 3개 표본에 장기 P99를 적용하지 않는다. |
-| 종료 | 시험 원장 지속 정지 → 시험 Cron 비활성화 → 전용 Route·DNS 비활성화 → 시험 전용 인증 폐기 → 읽기 전용 확인 순서다. 이미 미실행인 슬롯을 소급하지 않는다. |
+| 확인 항목        | 근거와 중단 조건                                                                                                                                                                                                                                                 |
+| ---------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 계정과 0엔       | 해당 개인 계정의 현재 Workers Free 요금제와 당일 계정 전체 Observability·Workers·D1 사용량 및 잔여량을 읽는다. `default_usage_model=standard`와 zone의 Free Website 표시는 Workers 구독 증거에 포함하지 않는다. 관측 이벤트 카운터와 0.5GB/일 수집량을 구별한다. |
+| 이름과 DNS       | Worker·Cron·D1 저장량 및 시험 이름을 점검하고, 별도 DNS·Route 읽기 권한으로 기존 레코드와 wildcard 충돌, 전용 Route 및 권한을 확인한다. 지정 이름의 공개 DNS `ENOTFOUND`는 zone 구성과 권한의 증거 범위에서 제외한다.                                            |
+| 사용량           | Workers 24회 계획, 시험 슬롯 3개, 슬롯당 HTTPS 4회·전체 12회, DNS 24개, D1 60,000 읽기·2,400 쓰기 및 원장 최대 18행·6MB 예약이다. 사전 조회 및 종료 확인의 비용도 실제 작업 예산에 반영한다. 무료 초과와 신규 결제는 허용하지 않는다.                            |
+| 비활성 기본 구성 | 시험 collector와 endpoint에는 route, Cron, Preview, `workers.dev` 및 운영 바인딩이 없다. 예약 collector의 네트워크 어댑터는 Free/DNS 검증과 현재 시험 범위를 고정한 뒤 별도 시험 구성에만 연결한다. 운영 Worker에는 플래그를 추가하지 않았다.                    |
+| 시간과 증거      | 사용자 PC 종료 가능 시간을 기준으로 미래 슬롯을 확정한다. 사전 검사와 첫 연결 시험에 성공한 뒤 PC OFF 슬롯을 안내한다. 로컬 시간과 공급자 공식 CPU를 구분하며 최대 3개 표본에 장기 P99를 적용하지 않는다.                                                        |
+| 종료             | 시험 원장 지속 정지 → 시험 Cron 비활성화 → 전용 Route·DNS 비활성화 → 시험 전용 인증 폐기 → 읽기 전용 확인 순서다. 이미 미실행인 슬롯을 소급하지 않는다.                                                                                                          |
 
 [Workers 계정 한도](https://developers.cloudflare.com/workers/platform/limits/) · [D1 사용량](https://developers.cloudflare.com/d1/platform/pricing/) · [Observability 공유 수집량](https://developers.cloudflare.com/observability/pricing/) · [기존 수집 주기](../dev-r10br2/cadence.md)
 
