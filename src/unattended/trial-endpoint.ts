@@ -1,11 +1,11 @@
 export const trialRssPath = '/r10br2/rss.xml';
-const rss = `<?xml version="1.0" encoding="UTF-8"?>
+export const trialRss = `<?xml version="1.0" encoding="UTF-8"?>
 <rss version="2.0"><channel><title>天文情報収集・合成試験</title>
 <item><guid isPermaLink="false">r10br2-synthetic-01</guid>
 <link>/r10br2/fixture-only</link><title>合成天文記録</title>
 <description>管理された接続試験のための合成データです。</description></item>
 </channel></rss>`;
-const robots = `User-agent: *\nAllow: ${trialRssPath}\nDisallow: /\n`;
+export const trialRobots = `User-agent: *\nAllow: ${trialRssPath}\nDisallow: /\n`;
 
 /** The route-less build serves only immutable synthetic documents. */
 export default {
@@ -23,7 +23,7 @@ export default {
     const feed = url.pathname === trialRssPath;
     if (!feed && url.pathname !== '/robots.txt')
       return new Response(null, { status: 404 });
-    return new Response(feed ? rss : robots, {
+    return new Response(feed ? trialRss : trialRobots, {
       headers: {
         'Content-Type': feed
           ? 'application/rss+xml; charset=utf-8'

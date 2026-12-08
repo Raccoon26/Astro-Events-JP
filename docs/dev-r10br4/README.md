@@ -1,0 +1,19 @@
+# DEV-R10BR4 Workers Free 제한 실증
+
+전용 합성 endpoint는 astro-r10br2-fixture.33raccoon33.workers.dev다. 기존 개인 사이트를 배제하고 기존 계정의 workers.dev 서브도메인을 그대로 사용한다. 공개 Worker는 /robots.txt와 /r10br2/rss.xml 두 경로에서만 고정 합성 텍스트를 반환한다. D1·키·관측 로그 바인딩은 공개 endpoint에 없다. 수집 Worker의 공개 주소, Preview와 외부 쓰기 진입점은 비활성이다. [workers.dev](https://developers.cloudflare.com/workers/configuration/routing/workers-dev/)
+
+## 전송 보안
+
+- 이 시험에는 고정 source ID와 정확한 HTTPS 호스트·두 경로만 허용한다. Cloudflare 관리형 TLS를 사용한다. 사용자 승인과 현재 D1 슬롯을 각 연결 전에 확인하고 리다이렉트와 자격증명 전달을 차단한다.
+- 한 연결마다 Cloudflare 관리형 DNS에서 A와 AAAA 전체를 확인한다. AAAA는 IANA ARIN·RIPE 할당에 속하는 Cloudflare의 공지 edge 두 범위(2606:4700::/32, 2a06:98c0::/29)로 좁힌다. 비공인·미할당·특수·변환·터널 IPv6와 RRset 변경 시 전체 요청을 보류한다. IPv4는 기존 공인 주소 검사를 재사용한다. [IANA 특수 주소](https://www.iana.org/assignments/iana-ipv6-special-registry) · [IANA 전역 할당](https://www.iana.org/assignments/ipv6-unicast-address-assignments) · [Cloudflare IP 범위](https://www.cloudflare.com/ips/)
+- 수집 Worker의 global_fetch_strictly_public 설정으로 같은 계정의 공개 workers.dev URL을 호출한다. Service Binding을 사용하지 않는다. 공개 DNS 관측과 실제 TCP 연결의 결속 또는 피어 주소는 독립 검증되지 않는다. 운영 Profile A, 기존 합성 Profile B와 실제 정보원 정책을 보존한다. [Cloudflare Fetch](https://developers.cloudflare.com/workers/runtime-apis/fetch/) · [Cloudflare DNS](https://developers.cloudflare.com/workers/runtime-apis/nodejs/dns/)
+
+## 실행·증거
+
+사용자는 Billing 화면의 Workers Free Active를 확인했다. 기존 R2 구독을 연결하지 않는다. 시험에서 두 Worker와 시험 Cron 최대 1개, 격리 D1 최대 1개를 사용한다. Cloudflare Observability 로그 수집은 시험 구성에서 비활성이다. 공급자 Workers·D1 집계로 사용량을, 격리 D1 슬롯과 결과로 실제 실행 시각을 대조한다. 해당 공급자 안전 한도 외 유료 플랜 전환이나 과금 작업은 없다. [Workers Free 한도](https://developers.cloudflare.com/workers/platform/limits/) · [Cron UTC와 전파](https://developers.cloudflare.com/workers/configuration/cron-triggers/)
+
+실제 예약 한 건씩 설정하고 UTC의 월·일·시·분과 일치하는 슬롯만 받아들인다. 현재 UTC 일자에 30분 이내에 준비한 승인 레코드, 원자적 슬롯 claim, 지속 정지를 확인한다. 슬롯 최대 3개, 슬롯당 HTTPS 4건 상한과 총 12건, DNS 최대 24회, 단일 요청 5초, 작업 30초, 응답 256 KiB를 적용한다. 고정 합성 문서를 Ed25519로 서명·검증하고 실제 공급자의 최신 권리를 의미하지 않는 격리 검역 영수증만 저장한다. 게시, 알림, 운영 DB 연결과 실제 Source 접근은 하지 않는다.
+
+PC 종료를 동반한 슬롯은 별도의 사용자 종료 구간과 공급자 기록이 있어야 성공이다. 네트워크 차단 시 외부 요청 없이 Cron과 격리 D1만 증명할 수 있다. 원격 HTTPS·공식 CPU·검역·PC OFF·정리를 독립적으로 기록하며 성공한 통제 시험도 공식 소스의 운영 승인은 아니다.
+
+종료 시 시험 DB를 지속 정지하고 시험 Cron과 endpoint를 비활성화하며 한시 서명 키를 폐기한다. 증거를 보관하며 기존 운영 Cron·Worker·DB·계정 서브도메인을 변경하지 않는다. [PR #52](https://github.com/Raccoon26/Astro-Events-JP/pull/52)는 전 증거 및 기존 보호 조건 충족까지 Draft로 유지한다.
