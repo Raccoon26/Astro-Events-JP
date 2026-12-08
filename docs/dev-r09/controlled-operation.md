@@ -1,5 +1,7 @@
 # DEV-R10 제한 실증 승인 계획
 
+R10B의 자동 수집 후보와 승인 절차는 [Cloudflare Free 단독 제한 실증](../dev-r10b/controlled-test.md)으로 갱신됐다. 아래 관리형 Node 제안은 기존 비교 이력이다.
+
 DEV-R02는 **READY_FOR_CONTROLLED_TEST**다. DEV-R09는 격리 시험만 승인되어 있다. 아래 작업은 새로운 단계 승인을 받은 뒤 순서대로 검토한다.
 
 | 순서                | 독립 승인 범위                                                                                                                                                       | 성공 및 중지 조건                                                                                                                                     |

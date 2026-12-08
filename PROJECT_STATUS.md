@@ -1,6 +1,10 @@
+# DEV-R10B Cloudflare Free 단독 실증 준비
+
+Cloudflare Free를 단독 자동 수집 대상으로 선정했다. 기존 R02 작업의 슬롯·승인·예산을 격리 환경에서 재사용한다. 로컬 workerd의 TCP 피어 필드가 연결 입력을 되돌려 관리형 운영의 실제 피어 검증을 입증할 수 없다. 실제 수집 및 PC 종료 실증은 **BLOCKED**이고 기존 Worker fail-closed를 유지한다. R02의 역사적 격리 판정은 `READY_FOR_CONTROLLED_TEST`다. [구현과 판정](docs/dev-r10b/README.md)
+
 # DEV-R10A 비용 최적화와 운영 실증 준비
 
-격리 카탈로그와 광고 적격성의 D1 접근을 줄였고 광고 수익·비용의 출처를 분리했다. 현재 운영 채택은 보류다. DEV-R10A는 사용자 검토용 Draft이며 R10B 이후 운영 승인과 실제 시험은 독립 단계다. [최적화와 검증](docs/dev-r10a/README.md) · [비용·손익](docs/dev-r10a/cost.md) · [원격 읽기](docs/dev-r10a/remote-audit.md) · [단계별 승인](docs/dev-r10a/rehearsals.md)
+격리 카탈로그와 광고 적격성의 D1 접근을 줄였고 광고 수익·비용의 출처를 분리했다. 사용자 승인으로 PR #51을 squash 병합했다. 실제 운영은 보류이며 각 운영 시험에는 별도 승인이 필요하다. [최적화와 검증](docs/dev-r10a/README.md) · [비용·손익](docs/dev-r10a/cost.md) · [원격 읽기](docs/dev-r10a/remote-audit.md) · [단계별 승인](docs/dev-r10a/rehearsals.md)
 
 # DEV-R09R2 통합 검증
 

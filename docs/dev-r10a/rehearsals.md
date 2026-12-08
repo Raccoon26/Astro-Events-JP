@@ -1,5 +1,7 @@
 # DEV-R10 단계별 제한 실증 승인서
 
+R10B의 현행 대상은 [Cloudflare Free 단독 제한 실증](../dev-r10b/controlled-test.md)이다. 아래 Google Cloud 비용과 승인서는 R10A 당시의 비교 이력이다.
+
 R09의 INTEGRATION_READY_FOR_CONTROLLED_OPERATION / OPERATIONS_PENDING과 R02의 READY_FOR_CONTROLLED_TEST를 유지한다. 단계별로 실행 개인 계정, 승인자, 대상, 실행 창, 최대 청구액, 중단과 복귀 수단을 제출해야 한다. 계획 자체는 실행 승인이 아니다.
 
 | 단계                      | 전제 및 계정                                                            | 성공·중단 조건                                                           |
