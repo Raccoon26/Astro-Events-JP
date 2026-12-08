@@ -148,8 +148,8 @@ it('accepts only complete DNS replies for the fixed hostname and requested type'
       options.redirect,
     ]),
   ).toEqual([
-    ['cloudflare-dns.com', trialHostname, 'error'],
-    ['cloudflare-dns.com', trialHostname, 'error'],
+    ['cloudflare-dns.com', trialHostname, 'manual'],
+    ['cloudflare-dns.com', trialHostname, 'manual'],
   ]);
   fetcher.mockImplementation(async (url) => {
     const type = Number(url.searchParams.get('type'));
@@ -163,6 +163,13 @@ it('accepts only complete DNS replies for the fixed hostname and requested type'
       Answer: [{ name: 'other.workers.dev.', type, data: dual.a[0] }],
     });
   });
+  await expect(trialDnsResolver(fetcher)(signal)).rejects.toThrow();
+  fetcher.mockResolvedValue(
+    new Response(null, {
+      status: 302,
+      headers: { Location: 'https://example.org/dns-query' },
+    }),
+  );
   await expect(trialDnsResolver(fetcher)(signal)).rejects.toThrow();
 });
 

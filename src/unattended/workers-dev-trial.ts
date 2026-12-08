@@ -159,7 +159,9 @@ function dnsAddresses(payload: unknown, type: 1 | 28): string[] {
   });
 }
 
-export function trialDnsResolver(fetcher: typeof fetch = fetch) {
+export function trialDnsResolver(
+  fetcher: typeof fetch = (input, init) => globalThis.fetch(input, init),
+) {
   return async (signal: AbortSignal): Promise<Rrsets> => {
     const resolve = async (type: 1 | 28) => {
       const url = new URL('https://cloudflare-dns.com/dns-query');
@@ -167,7 +169,7 @@ export function trialDnsResolver(fetcher: typeof fetch = fetch) {
       url.searchParams.set('type', String(type));
       const response = await fetcher(url, {
         method: 'GET',
-        redirect: 'error',
+        redirect: 'manual',
         signal,
         headers: {
           Accept: 'application/dns-json',

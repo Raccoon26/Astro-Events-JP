@@ -1,6 +1,6 @@
 # DEV-R10BR4 workers.dev 제한 실증
 
-사용자가 확인한 Workers Free에서 지정 workers.dev 합성 주소와 전용 수집 Worker·격리 D1의 단기 시험을 분리한다. 시험 전용 R10BR4 정책은 Cloudflare의 공인 IPv6 edge 범위에 한해 dual-stack을 검사하고 운영 Profile A와 기존 Source 승인에는 적용하지 않는다. PC OFF, 공개 HTTPS, 서명·검역, 공식 CPU와 정리는 독립적으로 판정한다. [시험 계약](docs/dev-r10br4/README.md)
+**READY_WITH_LIMITATIONS**. 지정 workers.dev 주소로 Cloudflare Cron에서 공인 A·AAAA 검사를 거쳐 공개 HTTPS 2건 및 Ed25519 서명·격리 검역을 성공했다. 해당 실행의 공식 CPU는 35.570ms였다. 최적화한 세 번째 실행은 DNS에서 중단돼 전체 CPU 검증은 보류다. 로컬 Workerd에서 DNS 호출의 redirect 옵션 문제를 재현해 수정했으며, 완료한 원격 시험 3회를 추가 실행하지 않았다. PC 실제 종료 구간 확인은 보류다. 시험 DB 정지·Cron 제거·공개 endpoint 비활성·시험 키 폐기를 확인했다. PR #52는 Draft이며 DEV-R02 판정과 운영 Profile A를 유지한다. [실증 결과](docs/dev-r10br4/README.md)
 
 # DEV-R10BR3 Cloudflare Free 무인 실증 사전 검사
 
