@@ -1,3 +1,7 @@
+# DEV-R10BR2 제한 원격 실증 준비
+
+Cloudflare Free 시험 Worker와 합성 endpoint의 격리 후보, 3슬롯·12요청 제한, 보안 및 원격 실행의 독립 승인서를 작성했다. **READY_WITH_LIMITATIONS**. 실제 관리형 HTTPS·PC 종료·공식 CPU는 미실증이다. PR #52는 Draft이며 Profile A와 DEV-R02 판정을 유지한다. [범위와 근거](docs/dev-r10br2/README.md)
+
 # DEV-R10BR 공식 정보원 전용 Cloudflare HTTPS
 
 기존 독립 피어·DNS·TLS 검증을 Profile A로 보존한다. Profile B는 별도의 Cloudflare 관리형 HTTPS 신뢰 모델이며, 고정 RSS와 DNS 사전 검사·리다이렉트 거부·R02/R03 검역을 격리 시험했다. **ALTERNATIVE_TRANSPORT_READY_FOR_SECURITY_REVIEW**. 기존 보안 정책에 대한 범위 한정 승인과 PC 종료 원격 실증은 보류다. [보안 모델](docs/dev-r10br/README.md) · [실증 게이트](docs/dev-r10br/free-and-trial.md)
