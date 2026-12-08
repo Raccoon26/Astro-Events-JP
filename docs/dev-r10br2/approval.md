@@ -24,6 +24,8 @@
 
 Cloudflare는 Free proxied zone에서 IPv6 호환을 사용한다. zone 전체에서 끄는 기능은 Enterprise 전용이다. DNS API의 개별 proxied 레코드 `ipv4_only`는 이와 다른 설정이다. 현재 Free zone에서 이를 쓸 수 있는지와 결과 RRset을 확인하지 못했다. 기존 endpoint도 없으므로 도메인 소유자 승인 후 해당 전용 이름의 기능과 TLS가 확인되지 않거나 AAAA가 보이면 실증을 시작하지 않는다. Pseudo IPv4는 응답 헤더 처리이므로 이 요구를 충족하지 않는다. [IPv6 호환](https://developers.cloudflare.com/network/ipv6-compatibility/) · [DNS 개별 설정](https://developers.cloudflare.com/api/resources/dns/subresources/records/methods/create/) · [originless route](https://developers.cloudflare.com/dns/manage-dns-records/how-to/create-dns-records/#originless-setups)
 
+Cloudflare는 같은 zone의 Worker Route로 가는 `fetch()`를 지원하지 않는다. 제안한 route 없는 예약 Worker에서 HTTPS로 이 전용 Route가 호출되는지도 아직 확인하지 못했다. 연결 확인은 두 승인 이후 지정한 전체 요청 상한 안에서만 수행한다. 연결이 막히면 중지한다. Custom Domain은 같은 zone에서 호출 가능하지만 자동 생성 DNS에 IPv4 전용 조건을 적용할 수 있다는 증거가 없어 현재 승인 후보에 포함하지 않았다. Service Binding을 통한 내부 호출은 공개 HTTPS 실증으로 집계하지 않는다. [Workers Routes](https://developers.cloudflare.com/workers/configuration/routing/routes/) · [Workers Custom Domains](https://developers.cloudflare.com/workers/configuration/routing/custom-domains/#worker-to-worker-communication)
+
 ## 계정 조회 증거와 필요한 최소 읽기 권한
 
 2026-12-08 22:58 JST에 승인된 연결로 계정 일간 GraphQL을 조회했다. UTC 일간 집계는 Workers 14요청·오류 0·subrequest 0, D1 22읽기·0쓰기, DB 목록 2개에 총 778,240바이트였다. 계정 일반 요청의 CPU P50 2.116ms·P99 6.482ms는 샘플 집계이며, 14는 보고된 요청 수로 CPU 표본 개수를 보증하지 않는다. **Profile B 시험 Worker의 CPU 표본은 0개**다. 집계 지연 및 샘플링 가능성 때문에 실제 잔여를 증명하지 않는다. 이전 진단 staging의 인증 Free·Cron 1개 관측과 구분한다. 현재 zone `Free Website`는 Workers 구독에 관한 증거가 아니다. [GraphQL Workers 계측](https://developers.cloudflare.com/analytics/graphql-api/tutorials/querying-workers-metrics/) · [기존 Free 스냅샷](../dev-r10b/free.md)
