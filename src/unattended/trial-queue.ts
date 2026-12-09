@@ -27,11 +27,16 @@ type Stage = {
   wire: string | null;
 };
 
+const authorized = `EXISTS (
+  SELECT 1 FROM r10br2_slots s
+  JOIN r10br4_arm a ON a.slot=s.scheduled_at
+  WHERE s.scheduled_at=p.slot AND s.started_at=p.generation AND s.finished=0
+    AND a.armed_at=p.armed_at AND a.mode='https'
+  ) AND EXISTS (SELECT 1 FROM r10br2_control WHERE id=1 AND stopped=0)`;
+
 const active = `SELECT 1 FROM r10br5_stage p
-  JOIN r10br2_slots s ON s.scheduled_at=p.slot AND s.started_at=p.generation
-  JOIN r10br4_arm a ON a.slot=p.slot AND a.armed_at=p.armed_at AND a.mode='https'
   WHERE p.slot=? AND p.generation=? AND p.phase=? AND p.deadline>?
-    AND s.finished=0 AND EXISTS (SELECT 1 FROM r10br2_control WHERE id=1 AND stopped=0)`;
+    AND ${authorized}`;
 
 function readWork(body: unknown): TrialQueueWork | undefined {
   if (
@@ -102,10 +107,11 @@ async function processStage(
   const claimed = phase + 1;
   const guard = () => [slot, generation, claimed, now()] as const;
   const step = await db
-    .prepare(`UPDATE r10br5_stage SET phase=?
-    WHERE slot=? AND EXISTS (${active})
+    .prepare(`UPDATE r10br5_stage AS p SET phase=?
+    WHERE p.slot=? AND p.generation=? AND p.phase=? AND p.deadline>?
+      AND ${authorized}
     RETURNING armed_at,deadline,rrset,robots_at,v4,v6,fetched_at,raw_type,raw_text,wire`)
-    .bind(claimed, slot, slot, generation, phase, now())
+    .bind(claimed, slot, generation, phase, now())
     .first<Stage>();
   if (!step) return;
   const remaining = step.deadline - now();

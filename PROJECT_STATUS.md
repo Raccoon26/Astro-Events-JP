@@ -1,4 +1,8 @@
-# DEV-R10BR6 Queue 최적화와 PC 완전 종료 실증
+# DEV-R10C Queue 성능과 staging 준비
+
+DEV-R10C는 지정 시험 경로의 DNS 디코딩, robots 평가 및 원자적 Queue 선점을 최적화했다. 격리 D1의 0004→0012 기존 데이터 보존과 DDL rollback을 시험했다. 운영 D1은 양쪽 0004, 수집·알림은 OFF다. 사용자 승인과 공식 원격 CPU·스키마 검증을 기다리므로 브랜치와 PR은 병합 보류다. [검증 경계](docs/dev-r10c/README.md) · [원격 시험 계획](docs/dev-r10c/remote-test-plan.md)
+
+## DEV-R10BR6 Queue 최적화와 PC 완전 종료 실증
 
 **CLOUDFLARE_FREE_CONTROLLED_TEST_PASSED**. 최종 빌드가 동일 PC의 Windows 완전 종료 구간에 지정 합성 HTTPS·Ed25519·검역을 마쳤고 공식 CPU 최고 9.676ms였다. 시험 DB의 정지, Cron과 공개 endpoint의 비활성 및 키 폐기를 확인했다. 초기 후보의 CPU 초과 결과를 보존하고 장기 P99와 실제 출처 수집을 별도 게이트로 유지한다. [검증 결과](docs/dev-r10br6/README.md)
 

@@ -8,6 +8,8 @@ export const trialHostname = 'astro-r10br2-fixture.33raccoon33.workers.dev';
 const origin = 'https://' + trialHostname;
 const feedUrl = origin + trialRssPath;
 const maxBytes = 256 * 1024;
+const dnsJsonType =
+  /^application\/dns-json(?:\s*;\s*charset\s*=\s*(?:"utf-?8"|utf-?8))?\s*$/;
 
 // IANA-assigned ARIN and RIPE space, narrowed to Cloudflare's published
 // IPv6 edge prefixes for this fixed workers.dev endpoint.
@@ -44,7 +46,7 @@ export type TrialIo = {
   fetch(request: Request): Promise<Response>;
 };
 
-async function boundedText(
+async function boundedBytes(
   response: Response,
   signal: AbortSignal,
   limit = maxBytes,
@@ -77,18 +79,14 @@ async function boundedText(
   } finally {
     signal.removeEventListener('abort', abort);
   }
-  if (chunks.length === 1 && chunks[0])
-    return decodeDocument(
-      chunks[0],
-      response.headers.get('Content-Type') ?? '',
-    );
+  if (chunks.length === 1 && chunks[0]) return chunks[0];
   const bytes = new Uint8Array(size);
   let offset = 0;
   for (const chunk of chunks) {
     bytes.set(chunk, offset);
     offset += chunk.length;
   }
-  return decodeDocument(bytes, response.headers.get('Content-Type') ?? '');
+  return bytes;
 }
 
 function dnsAddresses(payload: unknown, type: 1 | 28): string[] {
@@ -132,6 +130,8 @@ export function trialDnsResolver(
   fetcher: typeof fetch = (input, init) => globalThis.fetch(input, init),
 ) {
   return async (signal: AbortSignal): Promise<Rrsets> => {
+    // DoH JSON is UTF-8. Reuse one synchronous decoder for both records.
+    const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: false });
     const resolve = async (type: 1 | 28) => {
       const url = new URL(
         'https://cloudflare-dns.com/dns-query?name=' +
@@ -152,16 +152,13 @@ export function trialDnsResolver(
         response.status !== 200 ||
         response.redirected ||
         (response.url && response.url !== url.href) ||
-        response.headers.get('Content-Type')?.split(';')[0]?.trim() !==
-          'application/dns-json'
+        !dnsJsonType.test(response.headers.get('Content-Type') ?? '')
       ) {
         void response.body?.cancel().catch(() => {});
         throw new CollectionError('dns-protection-unavailable');
       }
-      return dnsAddresses(
-        JSON.parse(await boundedText(response, signal, 8192)),
-        type,
-      );
+      const bytes = await boundedBytes(response, signal, 8192);
+      return dnsAddresses(JSON.parse(decoder.decode(bytes)), type);
     };
     try {
       const [a, aaaa] = await Promise.all([resolve(1), resolve(28)]);
@@ -221,7 +218,8 @@ export async function acquireTrialResponse(
       throw new CollectionError('unsafe-redirect');
     if (response.status !== 200) throw Error('http-' + response.status);
     const type = response.headers.get('Content-Type') ?? '';
-    return { type, text: await boundedText(response, requestSignal) };
+    const bytes = await boundedBytes(response, requestSignal);
+    return { type, text: decodeDocument(bytes, type) };
   } catch (error) {
     if (!response.body?.locked) void response.body?.cancel().catch(() => {});
     throw error;
