@@ -70,12 +70,12 @@ export function exactTrialCron(slot: number) {
   ].join(' ');
 }
 
-type TrialEnv = {
+export type TrialEnv = {
   TRIAL_DB?: D1Database;
   TRIAL_SIGNING_KEY?: string;
   TRIAL_VERIFY_KEY?: string;
 };
-type TrialIo = {
+export type TrialIo = {
   resolve(signal: AbortSignal): Promise<Rrsets>;
   fetch(request: Request): Promise<Response>;
 };
@@ -200,6 +200,181 @@ export function trialDnsResolver(
   };
 }
 
+export async function acquireTrialResponse(
+  path: '/robots.txt' | typeof trialRssPath,
+  {
+    io,
+    signal,
+    check,
+    reserveRequest,
+    recordDns,
+  }: {
+    io: TrialIo;
+    signal: AbortSignal;
+    check(): Promise<void>;
+    reserveRequest(): Promise<boolean>;
+    recordDns(snapshot: string, v4: number, v6: number): void;
+  },
+) {
+  const requestSignal = AbortSignal.any([signal, AbortSignal.timeout(5000)]);
+  await check();
+  requestSignal.throwIfAborted();
+  const rrsets = await io.resolve(requestSignal);
+  requestSignal.throwIfAborted();
+  const snapshot = approvedRrsets(rrsets);
+  recordDns(snapshot, rrsets.a.length, rrsets.aaaa.length);
+  await check();
+  if (!(await reserveRequest())) throw new CollectionError('budget-exhausted');
+  requestSignal.throwIfAborted();
+  const url = origin + path;
+  const response = await io.fetch(
+    new Request(url, {
+      method: 'GET',
+      redirect: 'manual',
+      cache: 'no-store',
+      signal: requestSignal,
+      headers: {
+        'User-Agent': USER_AGENT,
+        'Accept-Encoding': 'identity',
+        Accept: path === '/robots.txt' ? 'text/plain' : 'application/rss+xml',
+      },
+    }),
+  );
+  try {
+    if (
+      response.redirected ||
+      (response.url && response.url !== url) ||
+      (response.status >= 300 && response.status < 400)
+    )
+      throw new CollectionError('unsafe-redirect');
+    if (response.status !== 200) throw Error('http-' + response.status);
+    const type = response.headers.get('Content-Type') ?? '';
+    return { type, text: await boundedText(response, requestSignal) };
+  } catch (error) {
+    if (!response.body?.locked) void response.body?.cancel().catch(() => {});
+    throw error;
+  }
+}
+
+export function verifyTrialRobots(text: string) {
+  if (text !== trialRobots || !robotsPolicy(text, feedUrl).allowed)
+    throw new CollectionError('robots-denied');
+}
+
+export function verifyTrialRss(text: string) {
+  if (text !== trialRss) throw new CollectionError('parse-error');
+}
+
+export function importTrialKey(key: string, privateKey: boolean) {
+  return crypto.subtle.importKey(
+    privateKey ? 'pkcs8' : 'raw',
+    Uint8Array.from(atob(key), (byte) => byte.charCodeAt(0)),
+    'Ed25519',
+    false,
+    privateKey ? ['sign'] : ['verify'],
+  );
+}
+
+async function trialIdentity(text: string, slot: number, armedAt: number) {
+  return {
+    approval: await digest(JSON.stringify([sourceId, feedUrl, slot, armedAt])),
+    id: await digest(JSON.stringify([sourceId, feedUrl, text])),
+  };
+}
+
+export async function sealTrialCapture(
+  raw: { type: string; text: string },
+  fetchedAt: number,
+  slot: number,
+  armedAt: number,
+  key: CryptoKey,
+  now: () => number,
+) {
+  verifyTrialRss(raw.text);
+  const { id, approval } = await trialIdentity(raw.text, slot, armedAt);
+  return sealCapture(
+    {
+      id,
+      sourceId,
+      lane: 'astronomy',
+      kind: 'news',
+      approval,
+      fetchedAt,
+      url: feedUrl,
+      contentType: raw.type,
+      content: raw.text,
+    },
+    keyId,
+    key,
+    now(),
+  );
+}
+
+export async function verifyTrialCapture(
+  wire: string,
+  slot: number,
+  armedAt: number,
+  key: CryptoKey,
+  now: number,
+) {
+  const opened = await openCapture(
+    wire,
+    new Map([
+      [
+        keyId,
+        {
+          key,
+          lane: 'astronomy',
+          notBefore: slot,
+          notAfter: slot + 6 * 60_000,
+        },
+      ],
+    ]),
+    now,
+  );
+  if (!opened) throw new CollectionError('policy-changed');
+  const capture = opened.capture;
+  verifyTrialRss(capture.content);
+  const { id, approval } = await trialIdentity(capture.content, slot, armedAt);
+  if (
+    capture.id !== id ||
+    capture.sourceId !== sourceId ||
+    capture.kind !== 'news' ||
+    capture.url !== feedUrl ||
+    capture.approval !== approval
+  )
+    throw new CollectionError('policy-changed');
+  if (capture.contentType.split(';')[0]?.trim() !== 'application/rss+xml')
+    throw new CollectionError('invalid-content-type');
+  const parsed = scanXmlEntries(
+    capture.content,
+    { limits: DEFAULT_LIMITS },
+    true,
+  );
+  if (
+    parsed.root !== 'rss' ||
+    parsed.rootUri !== '' ||
+    parsed.entries.length !== 1 ||
+    parsed.total !== 1 ||
+    parsed.entries[0]?.name !== 'item' ||
+    parsed.entries[0].uri !== '' ||
+    parsed.truncated ||
+    parsed.next !== null
+  )
+    throw new CollectionError('parse-error');
+  return { id, parsedItems: parsed.entries.length };
+}
+
+export function trialFailure(error: unknown, signal: AbortSignal) {
+  return error instanceof CollectionError
+    ? error.code
+    : error instanceof Error && /^http-[1-5][0-9]{2}$/.test(error.message)
+      ? error.message
+      : signal.aborted
+        ? 'aborted'
+        : 'network-or-trial-failure';
+}
+
 const activeSlot =
   'SELECT 1 FROM r10br2_slots s JOIN r10br4_arm a ON a.slot=s.scheduled_at WHERE s.scheduled_at=? AND s.started_at IS NOT NULL AND s.finished=0 AND a.mode=? AND a.armed_at=? AND EXISTS(SELECT 1 FROM r10br2_control WHERE id=1 AND stopped=0)';
 
@@ -247,139 +422,44 @@ async function runTrial(
   let previous: string | undefined;
   let v4 = 0;
   let v6 = 0;
-  const acquire = async (path: '/robots.txt' | typeof trialRssPath) => {
-    const requestSignal = AbortSignal.any([signal, AbortSignal.timeout(5000)]);
-    await check();
-    requestSignal.throwIfAborted();
-    const rrsets = await io.resolve(requestSignal);
-    requestSignal.throwIfAborted();
-    const snapshot = approvedRrsets(rrsets);
-    if (previous !== undefined && previous !== snapshot)
-      throw new CollectionError('dns-protection-unavailable');
-    previous = snapshot;
-    v4 = rrsets.a.length;
-    v6 = rrsets.aaaa.length;
-    await check();
-    if (!(await reserveRequest()))
-      throw new CollectionError('budget-exhausted');
-    requestSignal.throwIfAborted();
-    const url = origin + path;
-    const response = await io.fetch(
-      new Request(url, {
-        method: 'GET',
-        redirect: 'manual',
-        cache: 'no-store',
-        signal: requestSignal,
-        headers: {
-          'User-Agent': USER_AGENT,
-          'Accept-Encoding': 'identity',
-          Accept: path === '/robots.txt' ? 'text/plain' : 'application/rss+xml',
-        },
-      }),
-    );
-    try {
-      if (
-        response.redirected ||
-        (response.url && response.url !== url) ||
-        (response.status >= 300 && response.status < 400)
-      )
-        throw new CollectionError('unsafe-redirect');
-      if (response.status !== 200) throw Error('http-' + response.status);
-      const type = response.headers.get('Content-Type') ?? '';
-      return { type, text: await boundedText(response, requestSignal) };
-    } catch (error) {
-      if (!response.body?.locked) void response.body?.cancel().catch(() => {});
-      throw error;
-    }
-  };
+  const acquire = (path: '/robots.txt' | typeof trialRssPath) =>
+    acquireTrialResponse(path, {
+      io,
+      signal,
+      check,
+      reserveRequest,
+      recordDns(snapshot, a, aaaa) {
+        if (previous !== undefined && previous !== snapshot)
+          throw new CollectionError('dns-protection-unavailable');
+        previous = snapshot;
+        v4 = a;
+        v6 = aaaa;
+      },
+    });
   try {
-    const decode = (key: string) =>
-      Uint8Array.from(atob(key), (byte) => byte.charCodeAt(0));
     const [privateKey, publicKey] = await Promise.all([
-      crypto.subtle.importKey(
-        'pkcs8',
-        decode(env.TRIAL_SIGNING_KEY),
-        'Ed25519',
-        false,
-        ['sign'],
-      ),
-      crypto.subtle.importKey(
-        'raw',
-        decode(env.TRIAL_VERIFY_KEY),
-        'Ed25519',
-        false,
-        ['verify'],
-      ),
+      importTrialKey(env.TRIAL_SIGNING_KEY, true),
+      importTrialKey(env.TRIAL_VERIFY_KEY, false),
     ]);
     const robots = await acquire('/robots.txt');
-    if (
-      robots.text !== trialRobots ||
-      !robotsPolicy(robots.text, feedUrl).allowed
-    )
-      throw new CollectionError('robots-denied');
+    verifyTrialRobots(robots.text);
     await new Promise((resolve) => setTimeout(resolve, 1000));
     const raw = await acquire(trialRssPath);
-    if (raw.text !== trialRss) throw new CollectionError('parse-error');
-    const approval = await digest(
-      JSON.stringify([sourceId, feedUrl, slot, arm.armed_at]),
+    const wire = await sealTrialCapture(
+      raw,
+      now(),
+      slot,
+      arm.armed_at,
+      privateKey,
+      now,
     );
-    const id = await digest(JSON.stringify([sourceId, feedUrl, raw.text]));
-    const capture = {
-      id,
-      sourceId,
-      lane: 'astronomy',
-      kind: 'news',
-      approval,
-      fetchedAt: now(),
-      url: feedUrl,
-      contentType: raw.type,
-      content: raw.text,
-    } as const;
-    const wire = await sealCapture(capture, keyId, privateKey, now());
-    const opened = await openCapture(
+    const { id, parsedItems } = await verifyTrialCapture(
       wire,
-      new Map([
-        [
-          keyId,
-          {
-            key: publicKey,
-            lane: 'astronomy',
-            notBefore: slot,
-            notAfter: slot + 6 * 60_000,
-          },
-        ],
-      ]),
+      slot,
+      arm.armed_at,
+      publicKey,
       now(),
     );
-    if (
-      !opened ||
-      opened.capture.id !== id ||
-      opened.capture.sourceId !== sourceId ||
-      opened.capture.kind !== 'news' ||
-      opened.capture.url !== feedUrl ||
-      opened.capture.approval !== approval
-    )
-      throw new CollectionError('policy-changed');
-    if (
-      opened.capture.contentType.split(';')[0]?.trim() !== 'application/rss+xml'
-    )
-      throw new CollectionError('invalid-content-type');
-    const parsed = scanXmlEntries(
-      opened.capture.content,
-      { limits: DEFAULT_LIMITS },
-      true,
-    );
-    if (
-      parsed.root !== 'rss' ||
-      parsed.rootUri !== '' ||
-      parsed.entries.length !== 1 ||
-      parsed.total !== 1 ||
-      parsed.entries[0]?.name !== 'item' ||
-      parsed.entries[0].uri !== '' ||
-      parsed.truncated ||
-      parsed.next !== null
-    )
-      throw new CollectionError('parse-error');
     await check();
     await db.batch([
       db
@@ -388,19 +468,11 @@ async function runTrial(
             activeSlot +
             ')',
         )
-        .bind(id, wire, parsed.entries.length, slot, arm.mode, arm.armed_at),
+        .bind(id, wire, parsedItems, slot, arm.mode, arm.armed_at),
       record('signed-quarantine', v4, v6, id),
     ]);
   } catch (error) {
-    const safe =
-      error instanceof CollectionError
-        ? error.code
-        : error instanceof Error && /^http-[1-5][0-9]{2}$/.test(error.message)
-          ? error.message
-          : signal.aborted
-            ? 'aborted'
-            : 'network-or-trial-failure';
-    await record(safe, v4, v6).run();
+    await record(trialFailure(error, signal), v4, v6).run();
   }
 }
 

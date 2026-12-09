@@ -1,3 +1,7 @@
+# DEV-R10BR5 Cloudflare Free CPU 및 PC 종료 실증
+
+**READY_WITH_LIMITATIONS**. 승인한 합성 수집 3건은 공개 HTTPS·Ed25519·격리를 완료했다. 분리 구성의 두 번째 슬롯은 공식 CPU 최대 5.133ms였고 마지막 슬롯의 robots 검사 호출은 11.470ms로 Free 기준 10ms를 초과했다. 마지막 실행은 사용자가 보고한 PC 종료 구간에 포함되며 로컬 Windows 전원 상태를 독립 확인하지 못했다. 시험 자원 정리와 지속 정지를 재조회로 확인했고 PR #52는 Draft다. 운영 Profile A 및 실제 출처 보류를 유지한다. [실증 결과](docs/dev-r10br5/README.md)
+
 # DEV-R10BR4 workers.dev 제한 실증
 
 **READY_WITH_LIMITATIONS**. 지정 workers.dev 주소로 Cloudflare Cron에서 공인 A·AAAA 검사를 거쳐 공개 HTTPS 2건 및 Ed25519 서명·격리 검역을 성공했다. 해당 실행의 공식 CPU는 35.570ms였다. 최적화한 세 번째 실행은 DNS에서 중단돼 전체 CPU 검증은 보류다. 로컬 Workerd에서 DNS 호출의 redirect 옵션 문제를 재현해 수정했으며, 완료한 원격 시험 3회를 추가 실행하지 않았다. PC 실제 종료 구간 확인은 보류다. 시험 DB 정지·Cron 제거·공개 endpoint 비활성·시험 키 폐기를 확인했다. PR #52는 Draft이며 DEV-R02 판정과 운영 Profile A를 유지한다. [실증 결과](docs/dev-r10br4/README.md)

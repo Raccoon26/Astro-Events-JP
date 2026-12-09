@@ -1,6 +1,20 @@
+import { build } from 'esbuild';
 import { convertV4MiniflareOptions, Miniflare } from 'miniflare';
-import { afterAll, beforeAll, beforeEach, expect, it, vi } from 'vitest';
+import {
+  afterAll,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from 'vitest';
 import endpoint from '../src/unattended/trial-endpoint';
+import { trialQueueConsumer } from '../src/unattended/trial-queue';
+import {
+  trialQueueScheduler,
+  trialStageSchema,
+} from '../src/unattended/trial-queue-scheduler';
 import {
   approvedRrsets,
   exactTrialCron,
@@ -28,7 +42,9 @@ beforeAll(async () => {
     }),
   );
   db = await mf.getD1Database('TRIAL_DB');
-  await db.batch(workersDevTrialSchema.map((sql) => db.prepare(sql)));
+  await db.batch(
+    [...workersDevTrialSchema, trialStageSchema].map((sql) => db.prepare(sql)),
+  );
   const pair = await crypto.subtle.generateKey('Ed25519', true, [
     'sign',
     'verify',
@@ -47,6 +63,7 @@ beforeAll(async () => {
 afterAll(async () => mf?.dispose());
 beforeEach(async () => {
   const clear = [
+    'r10br5_stage',
     'r10br4_result',
     'r10br4_arm',
     'r10br4_quarantine',
@@ -88,6 +105,96 @@ it('allows the assigned IPv6 edge and normalizes compressed notation', () => {
     }),
   );
 });
+
+it('runs the packaged collector through native Workers fetch with bounded synthetic I/O', async () => {
+  const bundle = await build({
+    entryPoints: ['trials/r10br2/workers-dev-collector.ts'],
+    bundle: true,
+    format: 'esm',
+    minify: true,
+    write: false,
+  });
+  const calls = [];
+  const core = new Miniflare(
+    convertV4MiniflareOptions({
+      modules: true,
+      host: '127.0.0.1',
+      port: 0,
+      compatibilityDate: '2026-11-11',
+      compatibilityFlags: [
+        'no_nodejs_compat',
+        'no_nodejs_compat_v2',
+        'global_fetch_strictly_public',
+      ],
+      script: bundle.outputFiles[0].text,
+      d1Databases: ['TRIAL_DB'],
+      bindings: {
+        TRIAL_SIGNING_KEY: env.TRIAL_SIGNING_KEY,
+        TRIAL_VERIFY_KEY: env.TRIAL_VERIFY_KEY,
+      },
+      async outboundService(request) {
+        const url = new URL(request.url);
+        calls.push(url.hostname + url.pathname);
+        if (
+          url.origin === 'https://cloudflare-dns.com' &&
+          url.pathname === '/dns-query'
+        ) {
+          expect(url.searchParams.get('name')).toBe(trialHostname);
+          const type = Number(url.searchParams.get('type'));
+          expect([1, 28]).toContain(type);
+          return Response.json(
+            {
+              Status: 0,
+              TC: false,
+              Question: [{ name: trialHostname, type }],
+              Answer: [
+                {
+                  name: trialHostname,
+                  type,
+                  data: type === 1 ? dual.a[0] : dual.aaaa[0],
+                },
+              ],
+            },
+            { headers: { 'Content-Type': 'application/dns-json' } },
+          );
+        }
+        expect(url.hostname).toBe(trialHostname);
+        return endpoint.fetch(request, header);
+      },
+    }),
+  );
+  try {
+    const active = Math.floor(Date.now() / 60_000) * 60_000;
+    const native = await core.getD1Database('TRIAL_DB');
+    await native.batch(workersDevTrialSchema.map((sql) => native.prepare(sql)));
+    await native.batch([
+      native.prepare('INSERT INTO r10br2_control VALUES(1,0)'),
+      native
+        .prepare('INSERT INTO r10br2_slots(ordinal,scheduled_at) VALUES(1,?)')
+        .bind(active),
+      native
+        .prepare('INSERT INTO r10br4_arm VALUES(?,?,?)')
+        .bind(active, active, 'https'),
+    ]);
+    await (await core.getWorker()).scheduled({
+      cron: exactTrialCron(active),
+      scheduledTime: new Date(active),
+    });
+    expect(
+      await native.prepare('SELECT result, v4, v6 FROM r10br4_result').first(),
+    ).toEqual({ result: 'signed-quarantine', v4: 1, v6: 1 });
+    expect(calls).toEqual([
+      'cloudflare-dns.com/dns-query',
+      'cloudflare-dns.com/dns-query',
+      trialHostname + '/robots.txt',
+      'cloudflare-dns.com/dns-query',
+      'cloudflare-dns.com/dns-query',
+      trialHostname + '/r10br2/rss.xml',
+    ]);
+  } finally {
+    await core.dispose();
+  }
+}, 20_000);
 
 it('rejects the entire RRset if any answer is outside the trial address policy', () => {
   for (const ip of [
@@ -257,4 +364,127 @@ it('keeps public ingress, stale authorization, cancellation and the independent 
   ]);
   await run(io);
   expect(await result()).toBeNull();
+});
+
+describe('bounded trial queue', () => {
+  const createHarness = async (resolve = async () => dual) => {
+    await arm('https');
+    let now = slot + 1000;
+    const pending = [];
+    const hits = [];
+    const bindings = {
+      ...env,
+      TRIAL_QUEUE: {
+        send: async (work) => {
+          pending.push(work);
+        },
+      },
+    };
+    const scheduler = trialQueueScheduler(() => now);
+    const stage = trialQueueConsumer(
+      {
+        resolve,
+        async fetch(req) {
+          hits.push(new URL(req.url).pathname);
+          return endpoint.fetch(req, header);
+        },
+      },
+      () => now,
+    );
+    const start = () =>
+      scheduler.scheduled({ scheduledTime: slot + 11_000 }, bindings);
+    const deliver = (work) =>
+      stage.queue({ messages: [{ body: work }] }, bindings);
+    return {
+      pending,
+      hits,
+      bindings,
+      start,
+      deliver,
+      advance: (ms) => {
+        now += ms;
+      },
+    };
+  };
+
+  it('runs all four queue deliveries and blocks duplicates and out-of-order messages', async () => {
+    const { pending, hits, start, deliver, advance } = await createHarness();
+    await Promise.all([start(), start()]);
+    expect(pending).toHaveLength(1);
+    await deliver({ ...pending[0], phase: 6 });
+    for (const phase of [0, 2, 4, 6]) {
+      const message = pending.shift();
+      expect(message.phase).toBe(phase);
+      advance(1100);
+      await Promise.all([deliver(message), deliver(message)]);
+    }
+    expect(hits).toEqual(['/robots.txt', '/r10br2/rss.xml']);
+    expect(pending).toHaveLength(0);
+    expect(await result()).toMatchObject({
+      result: 'signed-quarantine',
+      v4: 1,
+      v6: 1,
+    });
+    expect(
+      await db.prepare('SELECT requests, finished FROM r10br2_slots').first(),
+    ).toEqual({ requests: 2, finished: 1 });
+    expect(
+      await db.prepare('SELECT COUNT(*) AS n FROM r10br4_quarantine').first(),
+    ).toEqual({ n: 1 });
+    expect(
+      await db.prepare('SELECT raw_text FROM r10br5_stage').first(),
+    ).toEqual({ raw_text: null });
+  });
+
+  it('stops after approval changes while work is waiting in the queue', async () => {
+    const { pending, hits, start, deliver } = await createHarness();
+    await start();
+    await deliver(pending.shift());
+    await db.prepare('UPDATE r10br4_arm SET armed_at=armed_at+1').run();
+    await deliver(pending.shift());
+    expect(hits).toEqual(['/robots.txt']);
+    expect(await result()).toBeNull();
+  });
+
+  it('rejects expired and unrecognized message generations without egress', async () => {
+    const { pending, hits, start, deliver, advance } = await createHarness();
+    await start();
+    const next = pending.shift();
+    await deliver({ ...next, generation: next.generation + 1 });
+    await deliver({ ...next, url: 'https://example.invalid/' });
+    advance(30_000);
+    await deliver(next);
+    expect(hits).toEqual([]);
+    expect(await result()).toBeNull();
+  });
+
+  it('fails closed after a reserved queue send is interrupted', async () => {
+    const { bindings, start, hits } = await createHarness();
+    bindings.TRIAL_QUEUE.send = async () => {
+      throw Error('synthetic interruption');
+    };
+    await expect(start()).rejects.toThrow('synthetic interruption');
+    await expect(start()).resolves.toBeUndefined();
+    expect(hits).toEqual([]);
+    expect(
+      await db.prepare('SELECT requests, finished FROM r10br2_slots').first(),
+    ).toEqual({ requests: 0, finished: 0 });
+  });
+
+  it('refuses to collect RSS when the complete DNS set changes between deliveries', async () => {
+    const resolver = vi
+      .fn()
+      .mockResolvedValueOnce(dual)
+      .mockResolvedValue({ a: ['1.1.1.1'], aaaa: dual.aaaa });
+    const { pending, hits, start, deliver, advance } =
+      await createHarness(resolver);
+    await start();
+    await deliver(pending.shift());
+    advance(1100);
+    await deliver(pending.shift());
+    expect(hits).toEqual(['/robots.txt']);
+    expect(await result()).toMatchObject({
+      result: 'dns-protection-unavailable',
+    });
+  });
 });
