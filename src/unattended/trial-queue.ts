@@ -8,16 +8,11 @@ type QueueEnv = TrialQueueEnv & TrialEnv;
 
 import {
   acquireTrialResponse,
-  exactTrialCron,
-  importTrialKey,
-  sealTrialCapture,
-  type TrialEnv,
   type TrialIo,
   trialFailure,
-  verifyTrialCapture,
   verifyTrialRobots,
-  verifyTrialRss,
-} from './workers-dev-trial';
+} from './trial-transport';
+import type { TrialEnv } from './workers-dev-trial';
 
 type Stage = {
   armed_at: number;
@@ -45,7 +40,10 @@ function readWork(body: unknown): TrialQueueWork | undefined {
     Object.keys(body).length !== 3 ||
     !('slot' in body) ||
     typeof body.slot !== 'number' ||
-    !exactTrialCron(body.slot) ||
+    !Number.isSafeInteger(body.slot) ||
+    body.slot <= 0 ||
+    body.slot % 60_000 !== 0 ||
+    body.slot > 8.64e15 ||
     !('generation' in body) ||
     typeof body.generation !== 'number' ||
     !Number.isSafeInteger(body.generation) ||
@@ -179,11 +177,11 @@ async function processStage(
             WHERE scheduled_at=? AND requests<? AND EXISTS (${active})`)
               .bind(slot, maxTrialRequests, ...guard())
               .run();
-            return (
-              permit.meta.changes === 1 &&
-              !signal.aborted &&
-              now() < step.deadline
-            );
+            if (permit.meta.changes !== 1) {
+              await check();
+              return false;
+            }
+            return !signal.aborted && now() < step.deadline;
           },
           recordDns(addresses, v4, v6) {
             if (phase === 2 && addresses !== step.rrset)
@@ -204,6 +202,7 @@ async function processStage(
             .bind(snapshot, step.v4, step.v6, now(), slot, ...guard()),
         );
       } else {
+        const { verifyTrialRss } = await import('./trial-rss');
         verifyTrialRss(raw.text);
         await advance(
           4,
@@ -216,6 +215,9 @@ async function processStage(
     } else if (phase === 4) {
       if (step.fetched_at === null || !step.raw_type || !step.raw_text)
         throw new CollectionError('policy-changed');
+      const { importTrialKey, sealTrialCapture } = await import(
+        './trial-capture'
+      );
       const key = await importTrialKey(signingKey, true);
       const wire = await sealTrialCapture(
         { type: step.raw_type, text: step.raw_text },
@@ -234,6 +236,10 @@ async function processStage(
       );
     } else {
       if (!step.wire) throw new CollectionError('policy-changed');
+      const [{ importTrialKey }, { verifyTrialCapture }] = await Promise.all([
+        import('./trial-capture'),
+        import('./trial-quarantine'),
+      ]);
       const key = await importTrialKey(verifyKey, false);
       const { id, parsedItems } = await verifyTrialCapture(
         step.wire,

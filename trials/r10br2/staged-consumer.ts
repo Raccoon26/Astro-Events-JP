@@ -1,5 +1,5 @@
 import { trialQueueConsumer } from '../../src/unattended/trial-queue';
-import { trialDnsResolver } from '../../src/unattended/workers-dev-trial';
+import { trialDnsResolver } from '../../src/unattended/trial-transport';
 
 export default trialQueueConsumer({
   resolve: trialDnsResolver(),

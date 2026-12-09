@@ -25,6 +25,8 @@ import {
   workersDevTrialSchema,
 } from '../src/unattended/workers-dev-trial';
 
+import { buildTrialQueue } from '../trials/r10br2/staged-bundle.mjs';
+
 const slot = Date.parse('2026-12-08T15:40:00Z');
 const dual = { a: ['104.18.32.7'], aaaa: ['2606:4700::6812:2007'] };
 const header = { ENDPOINT_HOST: trialHostname };
@@ -446,6 +448,20 @@ describe('bounded trial queue', () => {
     expect(await result()).toBeNull();
   });
 
+  it('does not reserve HTTPS if approval is revoked during a staged DNS lookup', async () => {
+    const { pending, hits, start, deliver } = await createHarness(async () => {
+      await db.prepare('UPDATE r10br2_control SET stopped=1 WHERE id=1').run();
+      return dual;
+    });
+    await start();
+    await deliver(pending.shift());
+    expect(hits).toEqual([]);
+    expect(await result()).toBeNull();
+    expect(
+      await db.prepare('SELECT requests, finished FROM r10br2_slots').first(),
+    ).toEqual({ requests: 0, finished: 0 });
+  });
+
   it('rejects expired and unrecognized message generations without egress', async () => {
     const { pending, hits, start, deliver, advance } = await createHarness();
     await start();
@@ -487,4 +503,37 @@ describe('bounded trial queue', () => {
       result: 'dns-protection-unavailable',
     });
   });
+});
+
+it('keeps capture and XML code behind deferred modules in the Queue deployment bundle', async () => {
+  const { metafile } = await buildTrialQueue('trial-build-test');
+  const outputs = metafile.outputs;
+  const bootstrap = Object.keys(outputs).find((path) =>
+    path.endsWith('/staged-consumer.js'),
+  );
+  expect(bootstrap).toBeDefined();
+  const startup = new Set();
+  const pending = [bootstrap];
+  while (pending.length) {
+    const path = pending.pop();
+    if (startup.has(path)) continue;
+    startup.add(path);
+    for (const edge of outputs[path].imports) {
+      if (edge.kind !== 'dynamic-import' && !edge.external)
+        pending.push(edge.path);
+    }
+  }
+  const loadedSources = [...startup].flatMap((path) =>
+    Object.keys(outputs[path].inputs),
+  );
+  expect(loadedSources).toContain('src/unattended/trial-transport.ts');
+  for (const file of [
+    'src/unattended/envelope.ts',
+    'src/unattended/trial-capture.ts',
+    'src/unattended/trial-quarantine.ts',
+    'src/collection/xml.ts',
+  ]) {
+    expect(loadedSources).not.toContain(file);
+    expect(Object.keys(metafile.inputs)).toContain(file);
+  }
 });
