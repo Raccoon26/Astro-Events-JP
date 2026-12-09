@@ -26,3 +26,9 @@ DNS 전 승인 검사와 HTTPS 직전 승인과 요청 카운트 증가를 모�
 ## 첫 원격 서버 실행
 
 2026년 12월 9일 23:43 JST 슬롯은 23:43:31.582에 시작하여 23:43:42.521에 완료됐다. Cloudflare에 배포된 기존 Worker 세 개를 대조했다. Cron · robots · RSS · 서명 · 검역의 공식 CPU는 각각 1.626ms, 9.700ms, 6.025ms, 3.112ms, 7.299ms였다. 두 합성 응답은 각각 0.418ms와 0.473ms였다. robots의 시작 지표 9.043ms는 invocation에서 빼지 않았다. A 2와 AAAA 2, HTTPS 2건, Ed25519 독립 검증과 격리 1건을 확인했다. 공급자 시험의 10ms 기준은 통과했고, PC OFF 확인은 별도의 슬롯에 해당한다.
+
+## 두 번째 시험과 최종 후보
+
+12월 10일 00:05 JST에 전체 HTTPS·Ed25519·격리가 완료됐다. robots·DNS 공식 CPU는 10.583ms이며 10ms 재현 조건을 충족하지 않았다. 별도 시작 CPU 8.923ms는 차감하지 않았다. 사용자 확인 종료 구간과 Windows 로그가 Cloudflare 실행을 포함했다. Windows BootType 1 및 전원 로그는 빠른 시작 동작을 나타내며 완전 종료 S5 실증은 보류했다. [Windows 전원 상태](https://learn.microsoft.com/windows/win32/power/system-power-states)
+
+최종 후보는 정적 초기화에서 단일 Worker 스키마와 운영 예산 정책을 제거해 초기 그래프를 12,456B(gzip 5,710B)로 줄였다. 고정된 DNS 쿼리를 기존 URL 객체로 처리하고, 호스트 및 URL 일치·주소 검증 조건을 유지한다. 최종 로컬 Workerd 검역과 백엔드 1,159개가 통과했다. 세 번째이자 마지막 승인 슬롯에 이 빌드를 사용하며 독립 호출의 공식 CPU와 실제 PC 종료 상태를 따로 판정한다.

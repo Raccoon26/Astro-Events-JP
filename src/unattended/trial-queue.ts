@@ -1,7 +1,7 @@
 import { CollectionError } from '../collection/types';
 import { trialRssPath } from './trial-endpoint';
+import { maxTrialRequests } from './trial-limits';
 import type { TrialQueueEnv, TrialQueueWork } from './trial-queue-scheduler';
-import { maxTrialRequests } from './trial-worker';
 
 type Phase = TrialQueueWork['phase'];
 type QueueEnv = TrialQueueEnv & TrialEnv;

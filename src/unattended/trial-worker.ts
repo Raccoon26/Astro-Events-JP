@@ -1,7 +1,7 @@
 import { CRON } from '../operations/policy';
 
-export const maxTrialRuns = 3;
-export const maxTrialRequests = 4;
+import { maxTrialRequests, maxTrialRuns } from './trial-limits';
+
 const workMs = 30_000;
 const maxDelayMs = 5 * 60_000;
 const slotMs = 3 * 60 * 60_000;

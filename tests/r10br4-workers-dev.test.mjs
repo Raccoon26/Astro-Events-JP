@@ -527,6 +527,8 @@ it('keeps capture and XML code behind deferred modules in the Queue deployment b
     Object.keys(outputs[path].inputs),
   );
   expect(loadedSources).toContain('src/unattended/trial-transport.ts');
+  expect(loadedSources).not.toContain('src/unattended/trial-worker.ts');
+  expect(loadedSources).not.toContain('src/operations/policy.ts');
   for (const file of [
     'src/unattended/envelope.ts',
     'src/unattended/trial-capture.ts',

@@ -133,9 +133,12 @@ export function trialDnsResolver(
 ) {
   return async (signal: AbortSignal): Promise<Rrsets> => {
     const resolve = async (type: 1 | 28) => {
-      const url = new URL('https://cloudflare-dns.com/dns-query');
-      url.searchParams.set('name', trialHostname);
-      url.searchParams.set('type', String(type));
+      const url = new URL(
+        'https://cloudflare-dns.com/dns-query?name=' +
+          trialHostname +
+          '&type=' +
+          type,
+      );
       const response = await fetcher(url, {
         method: 'GET',
         redirect: 'manual',
