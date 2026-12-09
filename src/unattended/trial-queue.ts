@@ -1,0 +1,256 @@
+import { CollectionError } from '../collection/types';
+import { trialRssPath } from './trial-endpoint';
+import { maxTrialRequests } from './trial-limits';
+import type { TrialQueueEnv, TrialQueueWork } from './trial-queue-scheduler';
+
+type Phase = TrialQueueWork['phase'];
+type QueueEnv = TrialQueueEnv & TrialEnv;
+
+import {
+  acquireTrialResponse,
+  type TrialIo,
+  trialFailure,
+  verifyTrialRobots,
+} from './trial-transport';
+import type { TrialEnv } from './workers-dev-trial';
+
+type Stage = {
+  armed_at: number;
+  deadline: number;
+  rrset: string | null;
+  v4: number;
+  v6: number;
+  robots_at: number | null;
+  fetched_at: number | null;
+  raw_type: string | null;
+  raw_text: string | null;
+  wire: string | null;
+};
+
+const active = `SELECT 1 FROM r10br5_stage p
+  JOIN r10br2_slots s ON s.scheduled_at=p.slot AND s.started_at=p.generation
+  JOIN r10br4_arm a ON a.slot=p.slot AND a.armed_at=p.armed_at AND a.mode='https'
+  WHERE p.slot=? AND p.generation=? AND p.phase=? AND p.deadline>?
+    AND s.finished=0 AND EXISTS (SELECT 1 FROM r10br2_control WHERE id=1 AND stopped=0)`;
+
+function readWork(body: unknown): TrialQueueWork | undefined {
+  if (
+    body === null ||
+    typeof body !== 'object' ||
+    Object.keys(body).length !== 3 ||
+    !('slot' in body) ||
+    typeof body.slot !== 'number' ||
+    !Number.isSafeInteger(body.slot) ||
+    body.slot <= 0 ||
+    body.slot % 60_000 !== 0 ||
+    body.slot > 8.64e15 ||
+    !('generation' in body) ||
+    typeof body.generation !== 'number' ||
+    !Number.isSafeInteger(body.generation) ||
+    body.generation < body.slot ||
+    body.generation - body.slot >= 5 * 60_000 ||
+    !('phase' in body) ||
+    (body.phase !== 0 &&
+      body.phase !== 2 &&
+      body.phase !== 4 &&
+      body.phase !== 6)
+  )
+    return;
+  return { slot: body.slot, generation: body.generation, phase: body.phase };
+}
+
+export function trialQueueConsumer(
+  io: TrialIo,
+  now = Date.now,
+): ExportedHandler<QueueEnv> {
+  return {
+    fetch: () => new Response(null, { status: 404 }),
+    async queue(batch, env) {
+      if (batch.messages.length !== 1) return;
+      const work = readWork(batch.messages[0]?.body);
+      if (
+        !work ||
+        !env.TRIAL_DB ||
+        !env.TRIAL_QUEUE ||
+        !env.TRIAL_SIGNING_KEY ||
+        !env.TRIAL_VERIFY_KEY
+      )
+        return;
+      await processStage(
+        work,
+        env.TRIAL_DB,
+        env.TRIAL_QUEUE,
+        env.TRIAL_SIGNING_KEY,
+        env.TRIAL_VERIFY_KEY,
+        io,
+        now,
+      );
+    },
+  };
+}
+
+async function processStage(
+  work: TrialQueueWork,
+  db: D1Database,
+  queue: Queue<TrialQueueWork>,
+  signingKey: string,
+  verifyKey: string,
+  io: TrialIo,
+  now: () => number,
+) {
+  const { slot, generation, phase } = work;
+  const claimed = phase + 1;
+  const guard = () => [slot, generation, claimed, now()] as const;
+  const step = await db
+    .prepare(`UPDATE r10br5_stage SET phase=?
+    WHERE slot=? AND EXISTS (${active})
+    RETURNING armed_at,deadline,rrset,robots_at,v4,v6,fetched_at,raw_type,raw_text,wire`)
+    .bind(claimed, slot, slot, generation, phase, now())
+    .first<Stage>();
+  if (!step) return;
+  const remaining = step.deadline - now();
+  if (remaining <= 0) return;
+  const signal = AbortSignal.timeout(remaining);
+  const check = async () => {
+    signal.throwIfAborted();
+    if (
+      !(await db
+        .prepare(active)
+        .bind(...guard())
+        .first())
+    )
+      throw new CollectionError('policy-changed');
+    signal.throwIfAborted();
+  };
+  const finish = async (
+    result: string,
+    id: string | null,
+    parsedItems?: number,
+  ) => {
+    const predicates = guard();
+    // Keep the outcome, capture and settlement atomic on current approval.
+    const writes = [
+      db
+        .prepare(`INSERT INTO r10br4_result
+      SELECT ?,?,?,?,?,? WHERE EXISTS (${active})`)
+        .bind(slot, result, now(), step.v4, step.v6, id, ...predicates),
+    ];
+    if (id !== null && parsedItems !== undefined) {
+      writes.push(
+        db
+          .prepare(`INSERT OR IGNORE INTO r10br4_quarantine
+        SELECT ?,?,? WHERE EXISTS (${active})`)
+          .bind(id, step.wire, parsedItems, ...predicates),
+      );
+    }
+    writes.push(
+      db
+        .prepare(`UPDATE r10br2_slots SET finished=1
+      WHERE scheduled_at=? AND EXISTS (${active})`)
+        .bind(slot, ...predicates),
+    );
+    await db.batch(writes);
+  };
+  const advance = async (next: Phase, statement: D1PreparedStatement) => {
+    const write = await statement.run();
+    if (write.meta.changes === 1 && !signal.aborted && now() < step.deadline)
+      await queue.send({ slot, generation, phase: next }, { delaySeconds: 1 });
+  };
+  try {
+    if (phase === 0 || phase === 2) {
+      if (phase === 2) {
+        if (!step.rrset || step.robots_at === null)
+          throw new CollectionError('policy-changed');
+        const gap = step.robots_at + 1000 - now();
+        if (gap > 0) await new Promise((resolve) => setTimeout(resolve, gap));
+      }
+      let snapshot = '';
+      const raw = await acquireTrialResponse(
+        phase === 0 ? '/robots.txt' : trialRssPath,
+        {
+          io,
+          signal,
+          check,
+          async reserveRequest() {
+            const permit = await db
+              .prepare(`UPDATE r10br2_slots SET requests=requests+1
+            WHERE scheduled_at=? AND requests<? AND EXISTS (${active})`)
+              .bind(slot, maxTrialRequests, ...guard())
+              .run();
+            if (permit.meta.changes !== 1) {
+              await check();
+              return false;
+            }
+            return !signal.aborted && now() < step.deadline;
+          },
+          recordDns(addresses, v4, v6) {
+            if (phase === 2 && addresses !== step.rrset)
+              throw new CollectionError('dns-protection-unavailable');
+            snapshot = addresses;
+            step.v4 = v4;
+            step.v6 = v6;
+          },
+        },
+      );
+      if (phase === 0) {
+        verifyTrialRobots(raw.text);
+        await advance(
+          2,
+          db
+            .prepare(`UPDATE r10br5_stage SET phase=2,rrset=?,v4=?,v6=?,robots_at=?
+          WHERE slot=? AND EXISTS (${active})`)
+            .bind(snapshot, step.v4, step.v6, now(), slot, ...guard()),
+        );
+      } else {
+        const { verifyTrialRss } = await import('./trial-rss');
+        verifyTrialRss(raw.text);
+        await advance(
+          4,
+          db
+            .prepare(`UPDATE r10br5_stage SET phase=4,fetched_at=?,raw_type=?,raw_text=?
+          WHERE slot=? AND EXISTS (${active})`)
+            .bind(now(), raw.type, raw.text, slot, ...guard()),
+        );
+      }
+    } else if (phase === 4) {
+      if (step.fetched_at === null || !step.raw_type || !step.raw_text)
+        throw new CollectionError('policy-changed');
+      const { importTrialKey, sealTrialCapture } = await import(
+        './trial-capture'
+      );
+      const key = await importTrialKey(signingKey, true);
+      const wire = await sealTrialCapture(
+        { type: step.raw_type, text: step.raw_text },
+        step.fetched_at,
+        slot,
+        step.armed_at,
+        key,
+        now,
+      );
+      await advance(
+        6,
+        db
+          .prepare(`UPDATE r10br5_stage SET phase=6,wire=?,raw_text=NULL,raw_type=NULL
+        WHERE slot=? AND EXISTS (${active})`)
+          .bind(wire, slot, ...guard()),
+      );
+    } else {
+      if (!step.wire) throw new CollectionError('policy-changed');
+      const [{ importTrialKey }, { verifyTrialCapture }] = await Promise.all([
+        import('./trial-capture'),
+        import('./trial-quarantine'),
+      ]);
+      const key = await importTrialKey(verifyKey, false);
+      const { id, parsedItems } = await verifyTrialCapture(
+        step.wire,
+        slot,
+        step.armed_at,
+        key,
+        now(),
+      );
+      await finish('signed-quarantine', id, parsedItems);
+    }
+  } catch (error) {
+    await finish(trialFailure(error, signal), null);
+  }
+}

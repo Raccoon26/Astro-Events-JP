@@ -2,6 +2,8 @@ import { convertV4MiniflareOptions, Miniflare } from 'miniflare';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { pinnedTransport } from '../scripts/pinned-transport.mjs';
 import { publicIPv4 } from '../src/collection/policy';
+import { CRON } from '../src/operations/policy';
+import { rehearseCloudflareSlot } from '../src/unattended/cloudflare-rehearsal';
 import { sealCapture } from '../src/unattended/envelope';
 import {
   approvalFingerprint,
@@ -255,6 +257,42 @@ describe('isolated scheduled acquisition and intake', () => {
       await worker.tick(event, initial + period, metrics(), signal()),
     ).toMatchObject({ state: 'captured' });
   });
+  it('keeps a recovered lane slot bound to its original source and approval', async () => {
+    const original = await context(event);
+    expect(
+      await store.claim(original, now, initial, 1, metrics()),
+    ).toMatchObject({ state: 'claimed' });
+    now += 61_000;
+    const other = 'other-event-fixture';
+    await db
+      .prepare(
+        'INSERT INTO r02_grants (source_id,lane,fingerprint,deadline,origin,paths,kind) SELECT ?,lane,fingerprint,deadline,origin,paths,kind FROM r02_grants WHERE source_id=?',
+      )
+      .bind(other, original.sourceId)
+      .run();
+    expect(
+      await store.claim(
+        { ...original, sourceId: other },
+        now,
+        initial,
+        1,
+        metrics(),
+      ),
+    ).toMatchObject({ code: 'claim-fenced' });
+    const reapproved = { ...original, approval: 'b'.repeat(64) };
+    await db
+      .prepare('UPDATE r02_grants SET fingerprint=? WHERE source_id=?')
+      .bind(reapproved.approval, reapproved.sourceId)
+      .run();
+    expect(
+      await store.claim(reapproved, now, initial, 1, metrics()),
+    ).toMatchObject({ code: 'claim-fenced' });
+    expect(await qty(db, 'r02_attempts')).toBe(1);
+    now = initial + period;
+    expect(await store.claim(reapproved, now, now, 1, metrics())).toMatchObject(
+      { state: 'claimed' },
+    );
+  });
   it('honors Retry-After across slots and keeps the event lane independent', async () => {
     const throttle = fixtureTransport((url) => {
       now += 1050;
@@ -321,5 +359,82 @@ describe('isolated scheduled acquisition and intake', () => {
     expect(
       await run(transport).tick(science, initial, metrics(), signal()),
     ).toMatchObject({ code: 'controlled-fixture-required' });
+  });
+});
+
+describe('Cloudflare Free collection rehearsal', () => {
+  const reset = Date.parse('2026-11-13T00:00:00Z');
+  const withSlot = (target, account, controls = {}, options = {}) =>
+    rehearseCloudflareSlot(
+      { cron: CRON, scheduledTime: now, ...options },
+      target,
+      { account, ...controls },
+      run(ok),
+      now,
+      signal(),
+    );
+
+  it.each(['workers', 'd1-reads', 'd1-writes', 'queues'])(
+    'holds %s for the remainder of UTC day and resumes the current slot once',
+    async (resource) => {
+      now = reset - period;
+      const exhausted = { dailyLimit: { resource, observedAt: now - 1 } };
+      expect(await withSlot(event, metrics(), exhausted)).toEqual({
+        state: 'blocked',
+        code: 'daily-limit',
+        resource,
+        nextSlot: '2026-11-13T00:00:00.000Z',
+      });
+      expect(await qty(db, 'r02_attempts')).toBe(0);
+      const yesterday = metrics();
+      now = reset;
+      expect(await withSlot(event, yesterday, exhausted)).toMatchObject({
+        code: 'metrics-unavailable',
+      });
+      expect(
+        await withSlot(event, metrics(), exhausted, {
+          scheduledTime: reset - period,
+        }),
+      ).toMatchObject({ code: 'missed-slot' });
+      const parallel = await Promise.all([
+        withSlot(event, metrics(), exhausted),
+        withSlot(event, metrics(), exhausted),
+      ]);
+      expect(parallel.map((outcome) => outcome.state).sort()).toEqual([
+        'blocked',
+        'captured',
+      ]);
+      expect(await qty(db, 'r02_attempts')).toBe(1);
+      expect(await qty(db, 'r02_outbox')).toBe(1);
+    },
+  );
+
+  it.each(['storage', 'cpu', 'memory', 'authentication', 'emergency-stop'])(
+    'keeps the %s hold through midnight with fresh account evidence',
+    async (hold) => {
+      now = reset;
+      expect(await withSlot(event, metrics(), { hold })).toEqual({
+        state: 'blocked',
+        code: hold,
+      });
+      expect(await qty(db, 'r02_attempts')).toBe(0);
+    },
+  );
+
+  it('requires an aligned slot, the expected Cron, and a current fixture observation', async () => {
+    now = reset;
+    for (const evidence of [null, metrics({ provenance: 'cloudflare' })])
+      expect(await withSlot(event, evidence)).toMatchObject({
+        code: 'metrics-unavailable',
+      });
+    expect(
+      await withSlot(science, metrics(), {}, { cron: '* * * * *' }),
+    ).toMatchObject({ code: 'missed-slot' });
+    expect(
+      await withSlot(event, metrics(), {
+        dailyLimit: { resource: 'workers', observedAt: now + 1 },
+      }),
+    ).toMatchObject({ code: 'metrics-unavailable' });
+    expect(await qty(db, 'r02_attempts')).toBe(0);
   });
 });

@@ -1,6 +1,34 @@
+# DEV-R10BR6 Queue 최적화와 PC 완전 종료 실증
+
+**CLOUDFLARE_FREE_CONTROLLED_TEST_PASSED**. 최종 빌드가 동일 PC의 Windows 완전 종료 구간에 지정 합성 HTTPS·Ed25519·검역을 마쳤고 공식 CPU 최고 9.676ms였다. 시험 DB의 정지, Cron과 공개 endpoint의 비활성 및 키 폐기를 확인했다. 초기 후보의 CPU 초과 결과를 보존하고 장기 P99와 실제 출처 수집을 별도 게이트로 유지한다. [검증 결과](docs/dev-r10br6/README.md)
+
+# DEV-R10BR5 Cloudflare Free CPU 및 PC 종료 실증
+
+**READY_WITH_LIMITATIONS**. 승인한 합성 수집 3건은 공개 HTTPS·Ed25519·격리를 완료했다. 분리 구성의 두 번째 슬롯은 공식 CPU 최대 5.133ms였고 마지막 슬롯의 robots 검사 호출은 11.470ms로 Free 기준 10ms를 초과했다. 마지막 실행은 사용자가 보고한 PC 종료 구간에 포함되며 로컬 Windows 전원 상태를 독립 확인하지 못했다. 시험 자원 정리와 지속 정지를 재조회로 확인했고 PR #52는 Draft다. 운영 Profile A 및 실제 출처 보류를 유지한다. [실증 결과](docs/dev-r10br5/README.md)
+
+# DEV-R10BR4 workers.dev 제한 실증
+
+**READY_WITH_LIMITATIONS**. 지정 workers.dev 주소로 Cloudflare Cron에서 공인 A·AAAA 검사를 거쳐 공개 HTTPS 2건 및 Ed25519 서명·격리 검역을 성공했다. 해당 실행의 공식 CPU는 35.570ms였다. 최적화한 세 번째 실행은 DNS에서 중단돼 전체 CPU 검증은 보류다. 로컬 Workerd에서 DNS 호출의 redirect 옵션 문제를 재현해 수정했으며, 완료한 원격 시험 3회를 추가 실행하지 않았다. PC 실제 종료 구간 확인은 보류다. 시험 DB 정지·Cron 제거·공개 endpoint 비활성·시험 키 폐기를 확인했다. PR #52는 Draft이며 DEV-R02 판정과 운영 Profile A를 유지한다. [실증 결과](docs/dev-r10br4/README.md)
+
+# DEV-R10BR3 Cloudflare Free 무인 실증 사전 검사
+
+지정된 합성 HTTPS 범위의 Profile B와 제한 원격 시험에 대한 사용자 승인을 확인했다. 기존 계정의 Worker·Cron·D1 인벤토리와 UTC 일간 사용량을 읽었다. 전용 수집 Worker에서 공개 HTTPS 라우팅 옵션을 검토했으며, 계정의 무료 사용 여유와 시험용 DNS·Route를 검증하기 전 원격 시험과 PC 종료 일정은 보류한다. **READY_WITH_LIMITATIONS**. [사전 검사와 시험 판정](docs/dev-r10br3/README.md)
+
+# DEV-R10BR2 제한 원격 실증 준비
+
+Cloudflare Free 시험 Worker와 합성 endpoint의 격리 후보, 3슬롯·12요청 제한, 보안 및 원격 실행의 독립 승인서를 작성했다. **READY_WITH_LIMITATIONS**. 실제 관리형 HTTPS·PC 종료·공식 CPU는 미실증이다. PR #52는 Draft이며 Profile A와 DEV-R02 판정을 유지한다. [범위와 근거](docs/dev-r10br2/README.md)
+
+# DEV-R10BR 공식 정보원 전용 Cloudflare HTTPS
+
+기존 독립 피어·DNS·TLS 검증을 Profile A로 보존한다. Profile B는 별도의 Cloudflare 관리형 HTTPS 신뢰 모델이며, 고정 RSS와 DNS 사전 검사·리다이렉트 거부·R02/R03 검역을 격리 시험했다. **ALTERNATIVE_TRANSPORT_READY_FOR_SECURITY_REVIEW**. 기존 보안 정책에 대한 범위 한정 승인과 PC 종료 원격 실증은 보류다. [보안 모델](docs/dev-r10br/README.md) · [실증 게이트](docs/dev-r10br/free-and-trial.md)
+
+# DEV-R10B Cloudflare Free 단독 실증 준비
+
+Cloudflare Free를 단독 자동 수집 대상으로 선정했다. 기존 R02 작업의 슬롯·승인·예산을 격리 환경에서 재사용한다. 로컬 workerd의 TCP 피어 필드가 연결 입력을 되돌려 관리형 운영의 실제 피어 검증을 입증할 수 없다. 실제 수집 및 PC 종료 실증은 **BLOCKED**이고 기존 Worker fail-closed를 유지한다. R02의 역사적 격리 판정은 `READY_FOR_CONTROLLED_TEST`다. [구현과 판정](docs/dev-r10b/README.md)
+
 # DEV-R10A 비용 최적화와 운영 실증 준비
 
-격리 카탈로그와 광고 적격성의 D1 접근을 줄였고 광고 수익·비용의 출처를 분리했다. 현재 운영 채택은 보류다. DEV-R10A는 사용자 검토용 Draft이며 R10B 이후 운영 승인과 실제 시험은 독립 단계다. [최적화와 검증](docs/dev-r10a/README.md) · [비용·손익](docs/dev-r10a/cost.md) · [원격 읽기](docs/dev-r10a/remote-audit.md) · [단계별 승인](docs/dev-r10a/rehearsals.md)
+격리 카탈로그와 광고 적격성의 D1 접근을 줄였고 광고 수익·비용의 출처를 분리했다. 사용자 승인으로 PR #51을 squash 병합했다. 실제 운영은 보류이며 각 운영 시험에는 별도 승인이 필요하다. [최적화와 검증](docs/dev-r10a/README.md) · [비용·손익](docs/dev-r10a/cost.md) · [원격 읽기](docs/dev-r10a/remote-audit.md) · [단계별 승인](docs/dev-r10a/rehearsals.md)
 
 # DEV-R09R2 통합 검증
 
