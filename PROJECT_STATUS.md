@@ -1,3 +1,7 @@
+# DEV-R10BR6 Queue 최적화와 PC 완전 종료 실증
+
+**CLOUDFLARE_FREE_CONTROLLED_TEST_PASSED**. 최종 빌드가 동일 PC의 Windows 완전 종료 구간에 지정 합성 HTTPS·Ed25519·검역을 마쳤고 공식 CPU 최고 9.676ms였다. 시험 DB의 정지, Cron과 공개 endpoint의 비활성 및 키 폐기를 확인했다. 초기 후보의 CPU 초과 결과를 보존하고 장기 P99와 실제 출처 수집을 별도 게이트로 유지한다. [검증 결과](docs/dev-r10br6/README.md)
+
 # DEV-R10BR5 Cloudflare Free CPU 및 PC 종료 실증
 
 **READY_WITH_LIMITATIONS**. 승인한 합성 수집 3건은 공개 HTTPS·Ed25519·격리를 완료했다. 분리 구성의 두 번째 슬롯은 공식 CPU 최대 5.133ms였고 마지막 슬롯의 robots 검사 호출은 11.470ms로 Free 기준 10ms를 초과했다. 마지막 실행은 사용자가 보고한 PC 종료 구간에 포함되며 로컬 Windows 전원 상태를 독립 확인하지 못했다. 시험 자원 정리와 지속 정지를 재조회로 확인했고 PR #52는 Draft다. 운영 Profile A 및 실제 출처 보류를 유지한다. [실증 결과](docs/dev-r10br5/README.md)
