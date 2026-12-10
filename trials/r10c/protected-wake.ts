@@ -14,13 +14,18 @@ type WakeInput = {
 
 /** The pilot Worker accepts exactly three collection slots and one closeout. */
 export async function superviseProtectedPilot(
-  scheduledAt: number,
+  scheduledTime: number,
   input: WakeInput & { editorToken: string },
   clock = Date.now,
   fetcher = fetch,
 ) {
-  if (!Number.isSafeInteger(scheduledAt) || scheduledAt > clock())
+  if (
+    !Number.isSafeInteger(scheduledTime) ||
+    scheduledTime <= 0 ||
+    scheduledTime > clock()
+  )
     return { authorized: false, shutdown: 'ineligible' as const };
+  const scheduledAt = Math.floor(scheduledTime / 60_000) * 60_000;
   const pilot = await input.db
     .prepare(`SELECT closeout_at FROM r10c_campaign_control WHERE id=1 AND closeout_at IS NOT NULL
       AND (SELECT MAX(ordinal) FROM r10c_campaign_slots)=3`)

@@ -358,7 +358,7 @@ it('settles the third pilot slot on its own closeout wake and verifies shutdown 
       fetcher,
     );
   for (const slot of slots) {
-    time = slot.at;
+    time = slot.at + 2_000;
     expect((await tick()).result).toBe(true);
     for (const _ of [0, 2, 4, 6]) {
       time += 1100;
@@ -366,7 +366,7 @@ it('settles the third pilot slot on its own closeout wake and verifies shutdown 
     }
   }
   expect(fetcher).not.toHaveBeenCalled();
-  time = manifest.closeoutAt;
+  time = manifest.closeoutAt + 14_000;
   expect(await tick()).toMatchObject({
     authorized: true,
     result: 'settled',
@@ -404,5 +404,18 @@ it('keeps shutdown writes scoped and bounds retries on a failing control API', a
     'ineligible',
   );
   expect(fails).toHaveBeenCalledTimes(failedCalls);
+  expect(await stopped('r10br2_control')).toBe(1);
+});
+
+it('rejects a redirected control API response without releasing the stop', async () => {
+  await stopCampaign(db, time);
+  const fetcher = vi.fn(async () =>
+    Response.redirect('https://redirect.invalid/', 302),
+  );
+  expect(await shutdownStoppedTrial(db, editorToken, clock, fetcher)).toBe(
+    'unverified',
+  );
+  expect(fetcher).toHaveBeenCalledTimes(1);
+  expect(fetcher.mock.calls[0][1].redirect).toBe('manual');
   expect(await stopped('r10br2_control')).toBe(1);
 });

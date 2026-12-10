@@ -26,7 +26,8 @@ async function editorCall<T>(
   try {
     const response = await get(endpoint + path, {
       method,
-      redirect: 'error',
+      // Workers need manual redirect handling. The status check below rejects 3xx.
+      redirect: 'manual',
       signal: AbortSignal.timeout(4_000),
       headers: {
         Authorization: `Bearer ${token}`,
