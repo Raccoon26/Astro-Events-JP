@@ -1,5 +1,19 @@
 # DEV-R10C 시험 종료와 원격 시작 조건
 
+## 2026-12-10 JST 권한 후속 검증
+
+Account Read와 시험 Worker Editor가 활성 상태이고 구독 조회는 HTTP 200이다. 구독에 표시된 계정 상품은 R2 Paid 단독이다. Observability 한도 API도 HTTP 200으로 현재 Workers 요금제 `free`, 수집 상태 `normal`, 보존 비율 1, 일일 500,000,000바이트 한도를 반환했다. UTC 당일 수집량은 23,730바이트였다. [요금제 및 로그 한도 API](https://developers.cloudflare.com/api/observability/usage-limit/methods/get/)
+
+Editor의 Worker 목록은 지정된 세 개만 반환했다. 세 Worker의 Cron을 빈 상태로, 공개 주소와 Preview를 OFF로 재설정하고 조회했다. 제어 요청 6건과 상태 조회가 모두 HTTP 200이었다. 시험 서명 키는 이미 0개였다. 실제 Cloudflare 제어 API 검증은 정지 상태를 유지한 확인이다.
+
+GraphQL의 그룹 조회는 당일 행이 없었다. 그룹 없이 계정 전체를 합산하는 별도 Analytics SQL 집계는 HTTP 200으로 UTC 당일 0 operations, 전날 60 operations를 명시했다. 결제 V1은 당일 Queue 행이 없으며 V2는 HTTP 403이었다. D1 메타데이터 GET은 새 토큰에서 401이었으며 기존 OAuth로 조회한 D1 저장량 925,696바이트는 Analytics SQL의 같은 계정 최근 표본 5개 DB와 일치했다. [Cloudflare Analytics SQL](https://developers.cloudflare.com/analytics/sql-api/)
+
+시험 Worker `astro-r10br2-trial`의 계측 전용 버전 업로드 및 버전 조회가 HTTP 200이며 `ANALYTICS_SQL` 바인딩을 확인했다. 이 버전은 미배포 상태다. 기존 활성 배포 ID는 일치하고 Cron·공개 주소·Preview는 OFF다. Worker에서 계측을 직접 실행하는 단계는 대기다. [Cloudflare 버전 업로드](https://developers.cloudflare.com/api/workers/legacy/scripts/versions/methods/create/)
+
+Pilot 감독 함수는 수집 슬롯이 3개인 명세만 받는다. 별도 closeout 슬롯은 수집·전송을 예약하지 않고 마지막 검역과 공식 호출을 정산한 뒤 D1을 정지한다. 종료 호출은 정지 기록 뒤에만 수행하며 Editor 목록이 정확히 시험 Worker 세 개일 때만 제어한다. 제어 시도는 D1에서 두 번까지 예약한다. 새 감독 함수와 계측 바인딩의 실제 Cloudflare 실행, 전파 지연 및 완전한 자동 종료는 원격 검증 대기다.
+
+## 승인된 종료 경계
+
 2026-12-10 JST의 후속 승인으로 운영자가 시험 Queue의 연결을 제거할 수 있다. Cloudflare의 개별 Worker Editor는 해당 Worker의 스케줄과 설정을 수정할 수 있다. Queue 소비자 제거는 계정 범위의 `Queues Write`, `Workers Scripts Write` 또는 `Workers Admin`을 요구한다. 해당 Queue만 지정한 수정 자격은 확인되지 않았다. [개별 Worker 권한](https://developers.cloudflare.com/workers/authorization/workers/) · [Queue 소비자 제거](https://developers.cloudflare.com/api/queues/consumers/methods/delete/)
 
 ## 격리 실행

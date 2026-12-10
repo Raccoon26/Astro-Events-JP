@@ -20,6 +20,7 @@ type Slot = { at: number; variant: Variant };
 export type CampaignManifest = {
   opensAt: number;
   expiresAt: number;
+  closeoutAt?: number;
   builds: Record<Variant, string>;
   slots: readonly Slot[];
 };
@@ -40,7 +41,9 @@ export const campaignSchema = [
   `CREATE TABLE r10c_campaign_control (
     id INTEGER PRIMARY KEY CHECK(id=1), opens_at INTEGER NOT NULL,
     expires_at INTEGER NOT NULL, stopped INTEGER NOT NULL DEFAULT 0 CHECK(stopped IN(0,1)),
-    stopped_at INTEGER
+    stopped_at INTEGER, closeout_at INTEGER, closeout_claimed_at INTEGER,
+    shutdown_attempts INTEGER NOT NULL DEFAULT 0 CHECK(shutdown_attempts BETWEEN 0 AND 2),
+    shutdown_verified_at INTEGER
   )`,
   `CREATE TABLE r10c_campaign_slots (
     ordinal INTEGER PRIMARY KEY CHECK(ordinal BETWEEN 1 AND 1200),
@@ -60,7 +63,7 @@ export async function initializeCampaign(
   db: D1Database,
   manifest: CampaignManifest,
 ) {
-  const { opensAt, expiresAt, builds, slots } = manifest;
+  const { opensAt, expiresAt, closeoutAt, builds, slots } = manifest;
   if (
     !count(opensAt) ||
     opensAt === 0 ||
@@ -98,14 +101,23 @@ export async function initializeCampaign(
     last = at;
     rows.push({ at, variant, dayOrdinal: planned, build: builds[variant] });
   }
+  if (
+    closeoutAt !== undefined &&
+    (!count(closeoutAt) ||
+      closeoutAt % minute !== 0 ||
+      closeoutAt < last + minute ||
+      closeoutAt >= expiresAt)
+  )
+    throw Error('INVALID_CAMPAIGN_CLOSEOUT');
 
   // Remain stopped until an operator separately verifies the provisioned
   // account, bindings, module bytes, schedule and evidence collector.
   await db.batch([
     ...campaignSchema.map((sql) => db.prepare(sql)),
     db
-      .prepare('INSERT INTO r10c_campaign_control VALUES(1,?,?,1,NULL)')
-      .bind(opensAt, expiresAt),
+      .prepare(`INSERT INTO r10c_campaign_control(id,opens_at,expires_at,stopped,closeout_at)
+        VALUES(1,?,?,1,?)`)
+      .bind(opensAt, expiresAt, closeoutAt ?? null),
     db
       .prepare(`INSERT INTO r10c_campaign_slots(ordinal,at,day_ordinal,variant,build)
       SELECT CAST(key AS INTEGER)+1,json_extract(value,'$.at'),

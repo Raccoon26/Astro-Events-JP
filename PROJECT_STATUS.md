@@ -1,5 +1,7 @@
 # DEV-R10C Queue 성능과 staging 준비
 
+2026-12-10 JST에 구독 API 접근, Cloudflare의 Workers Free 표시, UTC 당일 Queue SQL 집계 0 operations 및 시험 Worker 전용 제어를 확인했다. 계측 전용 버전을 미배포 상태로 올리고 Analytics SQL 바인딩을 확인했다. Pilot의 마지막 슬롯을 별도 감독 호출에서 정산하고 종료하도록 준비했다. 원격 pilot 0/3회 및 전체 0/1,200회다. [권한 검증과 종료 조건](docs/dev-r10c/queue-stop.md)
+
 2026-12-10 JST에 시험 Queue 연결 제거를 운영자 후속 절차로 분리했다. 격리 D1의 영속 정지, 잔여 메시지 차단, 이전 슬롯의 검역·호출별 계측이 없을 때의 자동 중단을 합성 환경에서 검증했다. Cloudflare 내부의 Free 확인, 시험 Worker별 제어 연결 및 감독 호출의 총 사용량은 미검증이어서 신규 pilot은 0/3회다. [시험 종료 및 실행 조건](docs/dev-r10c/queue-stop.md)
 
 2026-12-10 JST에 Observability 전용 읽기 자격을 로컬 DPAPI에 연결해 계정 사용량 HTTP 200을 확인했다. Analytics SQL의 BR6 개별 호출 7개를 대조하고 격리 D1 정산 어댑터를 추가했다. Cloudflare 위임 정리와 신규 런타임 계측 조건이 남아 이번 캠페인은 예약하지 않았다. [재개 결과와 남은 게이트](docs/dev-r10c/observability-resume.md)

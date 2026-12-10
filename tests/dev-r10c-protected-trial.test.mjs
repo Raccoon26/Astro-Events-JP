@@ -2,6 +2,7 @@ import { convertV4MiniflareOptions, Miniflare } from 'miniflare';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { trialHostname } from '../src/unattended/trial-transport';
 import { stopCampaign } from '../trials/r10c/campaign';
+import { shutdownStoppedTrial } from '../trials/r10c/control-plane';
 import {
   dispatchProtectedSlot,
   initializeProtectedTrial,
@@ -9,7 +10,10 @@ import {
   protectedTrialConsumer,
   sealClosedCampaign,
 } from '../trials/r10c/protected-trial';
-import { wakeProtectedTrial } from '../trials/r10c/protected-wake';
+import {
+  superviseProtectedPilot,
+  wakeProtectedTrial,
+} from '../trials/r10c/protected-wake';
 
 const start = Date.parse('2026-12-11T00:00:00Z');
 const slots = [0, 1, 2].map((i) => ({
@@ -18,7 +22,8 @@ const slots = [0, 1, 2].map((i) => ({
 }));
 const manifest = {
   opensAt: start,
-  expiresAt: start + 180_000,
+  expiresAt: start + 240_000,
+  closeoutAt: start + 180_000,
   builds: { br6: 'a'.repeat(64), r10c: 'b'.repeat(64) },
   slots,
 };
@@ -202,15 +207,14 @@ it('stops both controls when the first authorized queue delivery is uncertain', 
   expect(env.TRIAL_QUEUE.send).toHaveBeenCalledTimes(1);
 });
 
-async function supervisor(rowsAvailable) {
-  const h = await harness();
-  const version = 'a0b1c2d3-e4f5-1234-5678-deadbeef1234';
-  const scriptVersions = {
-    'astro-r10br2-trial': version,
-    'astro-r10br5-processor': version,
-    'astro-r10br2-fixture': version,
-  };
-  const rows = [
+const version = 'a0b1c2d3-e4f5-1234-5678-deadbeef1234';
+const scriptVersions = {
+  'astro-r10br2-trial': version,
+  'astro-r10br5-processor': version,
+  'astro-r10br2-fixture': version,
+};
+const officialRows = (slotStart) =>
+  [
     ['astro-r10br2-trial', 'cron', 0],
     ['astro-r10br5-processor', 'queue', 1],
     ['astro-r10br5-processor', 'queue', 2],
@@ -222,7 +226,7 @@ async function supervisor(rowsAvailable) {
     scriptName,
     invocationType,
     scriptVersion: version,
-    timestamp: new Date(start + offset * 1000)
+    timestamp: new Date(slotStart + offset * 1000)
       .toISOString()
       .slice(0, 19)
       .replace('T', ' '),
@@ -231,6 +235,10 @@ async function supervisor(rowsAvailable) {
     sampleInterval: 1,
     status: 'success',
   }));
+
+async function supervisor(rowsAvailable) {
+  const h = await harness();
+  const rows = officialRows(start);
   const readAccount = vi.fn(async () => usage(time));
   const analytics = {
     query: vi.fn(async () =>
@@ -276,4 +284,125 @@ it('blocks subsequent wakes permanently when official prior evidence is delayed'
   expect(analytics.query).toHaveBeenCalledTimes(1);
   expect(readAccount).toHaveBeenCalledTimes(1);
   expect(pending).toHaveLength(0);
+});
+
+const editorToken = 'a'.repeat(32);
+
+function editorMock({ wide = false, fails = false } = {}) {
+  let signedKey = true;
+  return vi.fn(async (uri, options) => {
+    const path = new URL(uri).pathname;
+    const ok = (result) => Response.json({ success: true, result });
+    if (path.endsWith('/workers/scripts'))
+      return ok([
+        ...Object.keys(scriptVersions).map((id) => ({ id })),
+        ...(wide ? [{ id: 'unrelated-worker' }] : []),
+      ]);
+    if (
+      !Object.keys(scriptVersions).some((worker) =>
+        path.includes('/scripts/' + worker + '/'),
+      )
+    )
+      throw Error('Unapproved worker');
+    if (path.endsWith('/schedules')) {
+      if (options.method === 'PUT') {
+        expect(options.body).toBe('[]');
+        if (fails) return new Response(null, { status: 403 });
+      }
+      return ok({ schedules: [] });
+    }
+    if (path.endsWith('/subdomain')) {
+      if (options.method === 'POST')
+        expect(JSON.parse(options.body)).toEqual({
+          enabled: false,
+          previews_enabled: false,
+        });
+      return ok({ enabled: false, previews_enabled: false });
+    }
+    if (
+      path.endsWith('/astro-r10br5-processor/secrets/TRIAL_SIGNING_KEY') &&
+      options.method === 'DELETE'
+    ) {
+      signedKey = false;
+      return ok(null);
+    }
+    if (path.endsWith('/secrets'))
+      return ok(
+        signedKey && path.includes('/astro-r10br5-processor/')
+          ? [{ name: 'TRIAL_SIGNING_KEY' }]
+          : [],
+      );
+    throw Error('Unexpected control call');
+  });
+}
+
+it('settles the third pilot slot on its own closeout wake and verifies shutdown without a fourth collection', async () => {
+  const { env, pending, deliver } = await harness();
+  const fetcher = editorMock();
+  const query = vi.fn(async ({ params }) => ({
+    rows: 7,
+    data: officialRows(Date.parse(params.start)),
+  }));
+  const tick = () =>
+    superviseProtectedPilot(
+      time,
+      {
+        db,
+        queue: env.TRIAL_QUEUE,
+        analytics: { query },
+        versions: { br6: scriptVersions, r10c: scriptVersions },
+        readAccount: async () => usage(time),
+        editorToken,
+      },
+      clock,
+      fetcher,
+    );
+  for (const slot of slots) {
+    time = slot.at;
+    expect((await tick()).result).toBe(true);
+    for (const _ of [0, 2, 4, 6]) {
+      time += 1100;
+      await deliver(pending.shift());
+    }
+  }
+  expect(fetcher).not.toHaveBeenCalled();
+  time = manifest.closeoutAt;
+  expect(await tick()).toMatchObject({
+    authorized: true,
+    result: 'settled',
+    shutdown: 'verified',
+  });
+  expect(query).toHaveBeenCalledTimes(3);
+  expect(env.TRIAL_QUEUE.send).toHaveBeenCalledTimes(12);
+  expect(await stopped('r10br2_control')).toBe(1);
+  expect(
+    fetcher.mock.calls.filter(([, options]) => options.method === 'DELETE'),
+  ).toHaveLength(1);
+  const beforeReplay = fetcher.mock.calls.length;
+  expect((await tick()).shutdown).toBe('ineligible');
+  expect(fetcher).toHaveBeenCalledTimes(beforeReplay);
+});
+
+it('keeps shutdown writes scoped and bounds retries on a failing control API', async () => {
+  const wide = editorMock({ wide: true });
+  expect(await shutdownStoppedTrial(db, editorToken, clock, wide)).toBe(
+    'ineligible',
+  );
+  expect(wide).not.toHaveBeenCalled();
+  await stopCampaign(db, time);
+  expect(await shutdownStoppedTrial(db, editorToken, clock, wide)).toBe(
+    'unverified',
+  );
+  expect(wide).toHaveBeenCalledTimes(1);
+  expect(wide.mock.calls[0][1].method).toBe('GET');
+  const fails = editorMock({ fails: true });
+  expect(await shutdownStoppedTrial(db, editorToken, clock, fails)).toBe(
+    'unverified',
+  );
+  const failedCalls = fails.mock.calls.length;
+  expect(await shutdownStoppedTrial(db, editorToken, clock, fails)).toBe(
+    'ineligible',
+  );
+  expect(fails).toHaveBeenCalledTimes(failedCalls);
+  expect(await stopped('r10br2_control')).toBe(1);
 });
