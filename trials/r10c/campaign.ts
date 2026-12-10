@@ -1,0 +1,242 @@
+import { DAILY_BUDGET } from '../../src/budget';
+
+const minute = 60_000;
+const day = 1440 * minute;
+const maxSlots = 1200;
+const maxDailySlots = 100;
+const storeLimit = 32_000_000;
+
+const limits = {
+  requests: [9, DAILY_BUDGET.requests * 0.8],
+  reads: [200, DAILY_BUDGET.reads * 0.8],
+  writes: [50, DAILY_BUDGET.writes * 0.8],
+  queueOps: [16, 8_000],
+  telemetryBytes: [100_000, 400_000_000],
+} as const;
+
+type Metric = keyof typeof limits;
+type Variant = 'br6' | 'r10c';
+type Slot = { at: number; variant: Variant };
+export type CampaignManifest = {
+  opensAt: number;
+  expiresAt: number;
+  builds: Record<Variant, string>;
+  slots: readonly Slot[];
+};
+
+export type AccountReading = Readonly<
+  Record<Metric, number> & {
+    measuredAt: number;
+    plan: 'free';
+    cron: number;
+    queueBacklog: number;
+    accountDbBytes: number;
+    projectDbBytes: number;
+    trialDbBytes: number;
+  }
+>;
+
+export const campaignSchema = [
+  `CREATE TABLE r10c_campaign_control (
+    id INTEGER PRIMARY KEY CHECK(id=1), opens_at INTEGER NOT NULL,
+    expires_at INTEGER NOT NULL, stopped INTEGER NOT NULL DEFAULT 0 CHECK(stopped IN(0,1))
+  )`,
+  `CREATE TABLE r10c_campaign_slots (
+    ordinal INTEGER PRIMARY KEY CHECK(ordinal BETWEEN 1 AND 1200),
+    at INTEGER NOT NULL UNIQUE,
+    day_ordinal INTEGER NOT NULL CHECK(day_ordinal BETWEEN 1 AND 100),
+    variant TEXT NOT NULL CHECK(variant IN('br6','r10c')),
+    build TEXT NOT NULL, claimed_at INTEGER, settled_at INTEGER
+  )`,
+] as const;
+
+function count(value: number) {
+  return Number.isSafeInteger(value) && value >= 0;
+}
+
+/** Call on a fresh, exclusively owned trial database; no production bindings. */
+export async function initializeCampaign(
+  db: D1Database,
+  manifest: CampaignManifest,
+) {
+  const { opensAt, expiresAt, builds, slots } = manifest;
+  if (
+    !count(opensAt) ||
+    opensAt === 0 ||
+    !count(expiresAt) ||
+    opensAt % minute !== 0 ||
+    expiresAt % minute !== 0 ||
+    expiresAt <= opensAt ||
+    Math.floor((expiresAt - 1) / day) - Math.floor(opensAt / day) >= 12 ||
+    slots.length < 3 ||
+    slots.length > maxSlots ||
+    !/^[0-9a-f]{64}$/.test(builds.br6) ||
+    !/^[0-9a-f]{64}$/.test(builds.r10c) ||
+    builds.br6 === builds.r10c
+  )
+    throw Error('INVALID_CAMPAIGN_MANIFEST');
+  let last = opensAt - minute;
+  const days = new Map<number, number>();
+  const variantCounts = { br6: 0, r10c: 0 };
+  const rows: Array<Slot & { dayOrdinal: number; build: string }> = [];
+  for (const [i, { at, variant }] of slots.entries()) {
+    const utcDay = Math.floor(at / day);
+    const planned = (days.get(utcDay) ?? 0) + 1;
+    if (
+      !count(at) ||
+      at % minute !== 0 ||
+      at <= last ||
+      at >= expiresAt ||
+      (variant !== 'br6' && variant !== 'r10c') ||
+      (i < 3 && variant !== 'r10c') ||
+      planned > maxDailySlots ||
+      ++variantCounts[variant] > 600
+    )
+      throw Error('INVALID_CAMPAIGN_SLOT');
+    days.set(utcDay, planned);
+    last = at;
+    rows.push({ at, variant, dayOrdinal: planned, build: builds[variant] });
+  }
+
+  // Remain stopped until an operator separately verifies the provisioned
+  // account, bindings, module bytes, schedule and evidence collector.
+  await db.batch([
+    ...campaignSchema.map((sql) => db.prepare(sql)),
+    db
+      .prepare('INSERT INTO r10c_campaign_control VALUES(1,?,?,1)')
+      .bind(opensAt, expiresAt),
+    db
+      .prepare(`INSERT INTO r10c_campaign_slots(ordinal,at,day_ordinal,variant,build)
+      SELECT CAST(key AS INTEGER)+1,json_extract(value,'$.at'),
+      json_extract(value,'$.dayOrdinal'),
+      json_extract(value,'$.variant'),json_extract(value,'$.build')
+      FROM json_each(?)`)
+      .bind(JSON.stringify(rows)),
+  ]);
+}
+
+const active =
+  'EXISTS (SELECT 1 FROM r10c_campaign_control WHERE id=1 AND stopped=0 AND opens_at<=?1 AND expires_at>?1)';
+const activeSlotMs = 30_000;
+
+/** One claim per exact minute. Keep already reserved usage when delivery is uncertain. */
+export async function reserveCampaignSlot(
+  db: D1Database,
+  scheduledAt: number,
+  now: number,
+  account: AccountReading,
+) {
+  if (
+    !count(now) ||
+    !count(scheduledAt) ||
+    scheduledAt % minute !== 0 ||
+    now < scheduledAt ||
+    now >= scheduledAt + activeSlotMs ||
+    account.plan !== 'free' ||
+    !count(account.measuredAt) ||
+    account.measuredAt > now ||
+    now - account.measuredAt > 15 * minute ||
+    Math.floor(now / day) !== Math.floor(account.measuredAt / day) ||
+    !count(account.cron) ||
+    account.cron >= 4 ||
+    account.queueBacklog !== 0 ||
+    !count(account.accountDbBytes) ||
+    account.accountDbBytes + storeLimit >= 3_200_000_000 ||
+    !count(account.projectDbBytes) ||
+    account.projectDbBytes + storeLimit >= DAILY_BUDGET.databaseBytes * 0.8 ||
+    !count(account.trialDbBytes) ||
+    account.trialDbBytes >= storeLimit
+  )
+    return null;
+
+  let reservationsAvailable = maxDailySlots;
+  for (const key of Object.keys(limits) as Metric[]) {
+    const [reservation, accountStop] = limits[key];
+    if (!count(account[key])) return null;
+    reservationsAvailable = Math.min(
+      reservationsAvailable,
+      Math.floor((accountStop - 1 - account[key]) / reservation),
+    );
+  }
+  if (reservationsAvailable < 1) return null;
+
+  // A settled predecessor is mandatory. Its contiguous prefix makes the
+  // immutable day ordinal equal to the number of reservations including this one.
+  const claim = await db
+    .prepare(`UPDATE r10c_campaign_slots AS s SET claimed_at=?1
+    WHERE at=?2 AND claimed_at IS NULL AND ${active}
+      AND (s.ordinal=1 OR EXISTS (
+        SELECT 1 FROM r10c_campaign_slots p WHERE p.ordinal=s.ordinal-1 AND p.settled_at IS NOT NULL
+      ))
+      AND s.day_ordinal<=?3
+    RETURNING ordinal,variant,build`)
+    .bind(now, scheduledAt, reservationsAvailable)
+    .first<{ ordinal: number; variant: Variant; build: string }>();
+  return claim;
+}
+
+const phases = [
+  'cron',
+  'robots',
+  'rss',
+  'sign',
+  'quarantine',
+  'fixture-robots',
+  'fixture-rss',
+] as const;
+export type InvocationEvidence = {
+  phase: (typeof phases)[number];
+  cpuUs: number;
+  startupUs: number | null;
+  requests: number;
+  status: 'ok' | 'error';
+};
+
+/** Trusted analytics adapter input. Missing telemetry never approves the next slot. */
+export async function settleCampaignSlot(
+  db: D1Database,
+  now: number,
+  proof: {
+    scheduledAt: number;
+    build: string;
+    invocations: readonly InvocationEvidence[];
+    verifiedQuarantine: boolean;
+  },
+) {
+  if (!count(now) || !count(proof.scheduledAt) || now < proof.scheduledAt)
+    return false;
+  const phaseSet = new Set(proof.invocations.map(({ phase }) => phase));
+  if (
+    proof.invocations.length !== phases.length ||
+    !phases.every((phase) => phaseSet.has(phase)) ||
+    proof.invocations.some(
+      ({ cpuUs, startupUs, requests, status }) =>
+        (status !== 'ok' && status !== 'error') ||
+        requests !== 1 ||
+        !count(cpuUs) ||
+        (startupUs !== null && !count(startupUs)),
+    )
+  )
+    return false;
+  const claimed =
+    'at=?2 AND build=?3 AND claimed_at IS NOT NULL AND claimed_at<=?1 AND settled_at IS NULL';
+  if (
+    !proof.verifiedQuarantine ||
+    proof.invocations.some(
+      ({ cpuUs, status }) => status !== 'ok' || cpuUs > 10_000,
+    )
+  ) {
+    await db
+      .prepare(`UPDATE r10c_campaign_control SET stopped=1
+      WHERE id=1 AND EXISTS (SELECT 1 FROM r10c_campaign_slots WHERE ${claimed})`)
+      .bind(now, proof.scheduledAt, proof.build)
+      .run();
+    return false;
+  }
+  const result = await db
+    .prepare(`UPDATE r10c_campaign_slots SET settled_at=?1
+    WHERE ${claimed} AND ${active}`)
+    .bind(now, proof.scheduledAt, proof.build)
+    .run();
+  return result.meta.changes === 1;
+}

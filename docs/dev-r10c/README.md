@@ -1,6 +1,6 @@
 # DEV-R10C 격리 성능과 staging 준비
 
-기준 main은 `1d7276dd8896620200e740a3b5af67a0bbfa4597`이다. [BR6 실증](../dev-r10br6/README.md)의 PC 완전 종료 및 합성 HTTPS·서명·검역 결과를 보존한다. 표본 한 건에서 robots·DNS의 공식 CPU는 9.676ms, 별도 시작 CPU는 7.377ms였다. R10C의 공식 CPU와 장기 P99는 승인 대기다.
+기준 main은 `1d7276dd8896620200e740a3b5af67a0bbfa4597`이다. [BR6 실증](../dev-r10br6/README.md)의 PC 완전 종료 및 합성 HTTPS·서명·검역 결과를 보존한다. 표본 한 건에서 robots·DNS의 공식 CPU는 9.676ms, 별도 시작 CPU는 7.377ms였다. R10C 합성 시험의 범위는 승인됐고 공식 CPU와 장기 P99는 미측정이다. [실행 전 조건](campaign-runbook.md)
 
 ## 로컬 변경
 
