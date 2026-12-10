@@ -6,7 +6,7 @@ const roster = [
   ['astro-r10br2-fixture', 'fetch', ['fixture-robots', 'fixture-rss']],
 ] as const;
 type Worker = (typeof roster)[number][0];
-type Versions = Readonly<Record<Worker, string>>;
+export type InvocationVersions = Readonly<Record<Worker, string>>;
 
 type Row = {
   scriptName: string;
@@ -34,7 +34,7 @@ function metric(value: number) {
 
 export function officialInvocations(
   rows: readonly Row[],
-  versions: Versions,
+  versions: InvocationVersions,
   startedAt: number,
   completedAt: number,
 ): InvocationEvidence[] | null {
@@ -106,7 +106,7 @@ export async function settleFromAnalytics(
     build: string;
     verifiedQuarantine: boolean;
   },
-  versions: Versions,
+  versions: InvocationVersions,
 ) {
   const { scheduledAt, startedAt, completedAt, build, verifiedQuarantine } =
     receipt;

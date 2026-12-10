@@ -9,12 +9,12 @@ const slotMs = 3 * 60 * 60_000;
 /** Dedicated trial D1 schema. Kept outside the application's migrations. */
 export const trialSchema = trialSchemaFor(false);
 
-export function trialSchemaFor(exactMinute: boolean) {
+export function trialSchemaFor(exactMinute: boolean, slotLimit = maxTrialRuns) {
   return [
     `CREATE TABLE r10br2_control (id INTEGER PRIMARY KEY CHECK(id=1),
     stopped INTEGER NOT NULL CHECK(stopped IN (0,1)))`,
     `CREATE TABLE r10br2_slots (
-    ordinal INTEGER PRIMARY KEY CHECK(ordinal BETWEEN 1 AND ${maxTrialRuns}),
+    ordinal INTEGER PRIMARY KEY CHECK(ordinal BETWEEN 1 AND ${slotLimit}),
     scheduled_at INTEGER NOT NULL UNIQUE CHECK(scheduled_at>0 AND scheduled_at%${exactMinute ? 60_000 : slotMs}=0),
     started_at INTEGER,
     finished INTEGER NOT NULL DEFAULT 0 CHECK(finished IN (0,1)),

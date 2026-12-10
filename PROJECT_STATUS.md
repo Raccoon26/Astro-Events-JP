@@ -1,5 +1,7 @@
 # DEV-R10C Queue 성능과 staging 준비
 
+2026-12-10 JST에 시험 Queue 연결 제거를 운영자 후속 절차로 분리했다. 격리 D1의 영속 정지, 잔여 메시지 차단, 이전 슬롯의 검역·호출별 계측이 없을 때의 자동 중단을 합성 환경에서 검증했다. Cloudflare 내부의 Free 확인, 시험 Worker별 제어 연결 및 감독 호출의 총 사용량은 미검증이어서 신규 pilot은 0/3회다. [시험 종료 및 실행 조건](docs/dev-r10c/queue-stop.md)
+
 2026-12-10 JST에 Observability 전용 읽기 자격을 로컬 DPAPI에 연결해 계정 사용량 HTTP 200을 확인했다. Analytics SQL의 BR6 개별 호출 7개를 대조하고 격리 D1 정산 어댑터를 추가했다. Cloudflare 위임 정리와 신규 런타임 계측 조건이 남아 이번 캠페인은 예약하지 않았다. [재개 결과와 남은 게이트](docs/dev-r10c/observability-resume.md)
 
 합성 원격 CPU 시험의 범위가 2026-12-10 JST에 승인됐다. 계정의 Workers Free와 대시보드 사용량을 확인했으며, 실행 전에 지속적인 계정 바이트 계측과 이전 슬롯의 공식 CPU·검역 결과를 검증해야 한다. 신규 원격 시험 일정·자원·공식 표본은 아직 없다. PR #53은 Draft이며 원격 staging 변경 및 병합에 별도 승인이 필요하다. 후속 우선순위는 개인용 자동 수집·Telegram·X 수동 게시 지원이다. [캠페인 준비](docs/dev-r10c/campaign-runbook.md) · [개인 운영 및 앱 경계](docs/dev-r10c/personal-operation-roadmap.md)

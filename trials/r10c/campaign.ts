@@ -2,7 +2,7 @@ import { DAILY_BUDGET } from '../../src/budget';
 
 const minute = 60_000;
 const day = 1440 * minute;
-const maxSlots = 1200;
+export const maxCampaignSlots = 1200;
 const maxDailySlots = 100;
 const storeLimit = 32_000_000;
 
@@ -39,14 +39,15 @@ export type AccountReading = Readonly<
 export const campaignSchema = [
   `CREATE TABLE r10c_campaign_control (
     id INTEGER PRIMARY KEY CHECK(id=1), opens_at INTEGER NOT NULL,
-    expires_at INTEGER NOT NULL, stopped INTEGER NOT NULL DEFAULT 0 CHECK(stopped IN(0,1))
+    expires_at INTEGER NOT NULL, stopped INTEGER NOT NULL DEFAULT 0 CHECK(stopped IN(0,1)),
+    stopped_at INTEGER
   )`,
   `CREATE TABLE r10c_campaign_slots (
     ordinal INTEGER PRIMARY KEY CHECK(ordinal BETWEEN 1 AND 1200),
     at INTEGER NOT NULL UNIQUE,
     day_ordinal INTEGER NOT NULL CHECK(day_ordinal BETWEEN 1 AND 100),
     variant TEXT NOT NULL CHECK(variant IN('br6','r10c')),
-    build TEXT NOT NULL, claimed_at INTEGER, settled_at INTEGER
+    build TEXT NOT NULL, supervised_at INTEGER, claimed_at INTEGER, settled_at INTEGER
   )`,
 ] as const;
 
@@ -69,7 +70,7 @@ export async function initializeCampaign(
     expiresAt <= opensAt ||
     Math.floor((expiresAt - 1) / day) - Math.floor(opensAt / day) >= 12 ||
     slots.length < 3 ||
-    slots.length > maxSlots ||
+    slots.length > maxCampaignSlots ||
     !/^[0-9a-f]{64}$/.test(builds.br6) ||
     !/^[0-9a-f]{64}$/.test(builds.r10c) ||
     builds.br6 === builds.r10c
@@ -103,7 +104,7 @@ export async function initializeCampaign(
   await db.batch([
     ...campaignSchema.map((sql) => db.prepare(sql)),
     db
-      .prepare('INSERT INTO r10c_campaign_control VALUES(1,?,?,1)')
+      .prepare('INSERT INTO r10c_campaign_control VALUES(1,?,?,1,NULL)')
       .bind(opensAt, expiresAt),
     db
       .prepare(`INSERT INTO r10c_campaign_slots(ordinal,at,day_ordinal,variant,build)
@@ -116,8 +117,18 @@ export async function initializeCampaign(
 }
 
 const active =
-  'EXISTS (SELECT 1 FROM r10c_campaign_control WHERE id=1 AND stopped=0 AND opens_at<=?1 AND expires_at>?1)';
+  'EXISTS (SELECT 1 FROM r10c_campaign_control WHERE id=1 AND stopped=0 AND stopped_at IS NULL AND opens_at<=?1 AND expires_at>?1)';
 const activeSlotMs = 30_000;
+
+/** Terminal for this manifest, including after a restart or a stale enable. */
+export async function stopCampaign(db: D1Database, now: number) {
+  if (!count(now)) throw Error('INVALID_CAMPAIGN_CLOCK');
+  await db
+    .prepare(`UPDATE r10c_campaign_control SET stopped=1, stopped_at=?1
+      WHERE id=1 AND stopped_at IS NULL`)
+    .bind(now)
+    .run();
+}
 
 /** One claim per exact minute. Keep already reserved usage when delivery is uncertain. */
 export async function reserveCampaignSlot(
@@ -227,8 +238,9 @@ export async function settleCampaignSlot(
     )
   ) {
     await db
-      .prepare(`UPDATE r10c_campaign_control SET stopped=1
-      WHERE id=1 AND EXISTS (SELECT 1 FROM r10c_campaign_slots WHERE ${claimed})`)
+      .prepare(`UPDATE r10c_campaign_control SET stopped=1,stopped_at=?1
+      WHERE id=1 AND stopped_at IS NULL
+        AND EXISTS (SELECT 1 FROM r10c_campaign_slots WHERE ${claimed})`)
       .bind(now, proof.scheduledAt, proof.build)
       .run();
     return false;

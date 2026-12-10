@@ -97,7 +97,7 @@ export function trialQueueConsumer(
 async function processStage(
   work: TrialQueueWork,
   db: D1Database,
-  queue: Queue<TrialQueueWork>,
+  queue: NonNullable<TrialQueueEnv['TRIAL_QUEUE']>,
   signingKey: string,
   verifyKey: string,
   io: TrialIo,

@@ -24,12 +24,17 @@ export {
 const dayMs = 86_400_000;
 const maxArmAgeMs = 30 * 60_000;
 
-export const workersDevTrialSchema = [
-  ...trialSchemaFor(true),
+const captureSchema = [
   "CREATE TABLE r10br4_arm (slot INTEGER PRIMARY KEY REFERENCES r10br2_slots(scheduled_at), armed_at INTEGER NOT NULL, mode TEXT NOT NULL CHECK(mode IN ('https','pc-off')))",
   'CREATE TABLE r10br4_result (slot INTEGER PRIMARY KEY REFERENCES r10br2_slots(scheduled_at), result TEXT NOT NULL, completed_at INTEGER NOT NULL, v4 INTEGER, v6 INTEGER, capture_id TEXT)',
   'CREATE TABLE r10br4_quarantine (capture_id TEXT PRIMARY KEY, signed_body TEXT NOT NULL, parsed_items INTEGER NOT NULL)',
 ] as const;
+
+export function workersDevTrialSchemaFor(slotLimit?: number) {
+  return [...trialSchemaFor(true, slotLimit), ...captureSchema];
+}
+
+export const workersDevTrialSchema = workersDevTrialSchemaFor();
 
 export function exactTrialCron(slot: number) {
   if (!Number.isSafeInteger(slot) || slot <= 0 || slot % 60_000) return null;
