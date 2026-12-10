@@ -1,0 +1,150 @@
+import { type InvocationEvidence, settleCampaignSlot } from './campaign';
+
+const roster = [
+  ['astro-r10br2-trial', 'cron', ['cron']],
+  ['astro-r10br5-processor', 'queue', ['robots', 'rss', 'sign', 'quarantine']],
+  ['astro-r10br2-fixture', 'fetch', ['fixture-robots', 'fixture-rss']],
+] as const;
+type Worker = (typeof roster)[number][0];
+type Versions = Readonly<Record<Worker, string>>;
+
+type Row = {
+  scriptName: string;
+  scriptVersion: string;
+  invocationType: string;
+  timestamp: string;
+  cpuTimeUs: number;
+  startupCpuTimeUs: number;
+  sampleInterval: number;
+  status: string;
+};
+
+function unixSecond(timestamp: string) {
+  // The immutable Analytics SQL query uses UTC. Its DateTime column is
+  // formatted without an offset and has second granularity.
+  return typeof timestamp === 'string' &&
+    /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(timestamp)
+    ? Date.parse(`${timestamp.replace(' ', 'T')}Z`)
+    : NaN;
+}
+
+function metric(value: number) {
+  return Number.isSafeInteger(value) && value >= 0;
+}
+
+export function officialInvocations(
+  rows: readonly Row[],
+  versions: Versions,
+  startedAt: number,
+  completedAt: number,
+): InvocationEvidence[] | null {
+  if (
+    rows.length !== 7 ||
+    !metric(startedAt) ||
+    !metric(completedAt) ||
+    completedAt < startedAt ||
+    completedAt - startedAt > 30_000
+  )
+    return null;
+  const first = Math.floor(startedAt / 1000) * 1000;
+  const last = Math.floor(completedAt / 1000) * 1000;
+  const evidence: InvocationEvidence[] = [];
+  for (const [name, kind, phases] of roster) {
+    const version = versions[name];
+    if (!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(version))
+      return null;
+    const entries = rows
+      .filter((row) => row.scriptName === name)
+      .map((row) => ({ row, at: unixSecond(row.timestamp) }))
+      .sort((a, b) => a.at - b.at);
+    if (entries.length !== phases.length) return null;
+    let prior = first - 1000;
+    for (const [index, { row, at }] of entries.entries()) {
+      const phase = phases[index];
+      if (
+        !phase ||
+        !Number.isFinite(at) ||
+        at <= prior ||
+        at > last ||
+        row.scriptVersion !== version ||
+        row.invocationType !== kind ||
+        row.sampleInterval !== 1 ||
+        !metric(row.cpuTimeUs) ||
+        !metric(row.startupCpuTimeUs) ||
+        typeof row.status !== 'string' ||
+        !row.status
+      )
+        return null;
+      prior = at;
+      evidence.push({
+        phase,
+        cpuUs: row.cpuTimeUs,
+        startupUs: row.startupCpuTimeUs,
+        requests: 1,
+        status: row.status === 'success' ? 'ok' : 'error',
+      });
+    }
+  }
+  return evidence;
+}
+
+const invocationQuery = `SELECT timestamp,scriptName,scriptVersion,invocationType,status,
+  cpuTimeUs,startupCpuTimeUs,sampleInterval FROM events.workersInvocations
+  WHERE timestamp >= $start AND timestamp < $end AND scriptName IN
+  ('astro-r10br2-trial','astro-r10br5-processor','astro-r10br2-fixture')
+  ORDER BY timestamp LIMIT 8`;
+
+/** The caller supplies timestamps and build from the verified trial D1 receipt. */
+export async function settleFromAnalytics(
+  db: D1Database,
+  analytics: Pick<AnalyticsSQLBinding, 'query'>,
+  now: number,
+  receipt: {
+    scheduledAt: number;
+    startedAt: number;
+    completedAt: number;
+    build: string;
+    verifiedQuarantine: boolean;
+  },
+  versions: Versions,
+) {
+  const { scheduledAt, startedAt, completedAt, build, verifiedQuarantine } =
+    receipt;
+  if (
+    ![scheduledAt, startedAt, completedAt, now].every(metric) ||
+    startedAt < scheduledAt ||
+    completedAt < startedAt ||
+    completedAt > now ||
+    completedAt - startedAt > 30_000 ||
+    completedAt >= 8.64e15 - 1000
+  )
+    return false;
+  let result: AnalyticsSQLResult<Row>;
+  try {
+    result = await analytics.query<Row>({
+      query: invocationQuery,
+      params: {
+        start: new Date(Math.floor(startedAt / 1000) * 1000).toISOString(),
+        end: new Date(
+          Math.floor(completedAt / 1000) * 1000 + 1000,
+        ).toISOString(),
+      },
+    });
+  } catch {
+    return false;
+  }
+  if (result?.rows !== 7 || !Array.isArray(result.data)) return false;
+  const invocations = officialInvocations(
+    result.data,
+    versions,
+    startedAt,
+    completedAt,
+  );
+  if (!invocations) return false;
+  return settleCampaignSlot(db, now, {
+    scheduledAt,
+    build,
+    invocations,
+    verifiedQuarantine,
+  });
+}

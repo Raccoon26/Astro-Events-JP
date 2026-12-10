@@ -1,12 +1,12 @@
 # DEV-R10C 원격 실증 준비와 실행 게이트
 
-합성 시험 범위는 승인됐다. 준비 검증은 2026-12-10 JST에 진행했고 원격 예약은 열지 않았다. 신규 캠페인의 정확한 시작·만료일과 실행 슬롯은 아직 미설정이다. 기존 BR6 시험 Worker 세 개, Queue, 격리 D1의 종료 상태를 읽기 전용으로 다시 확인했다. 시험용 공개 주소와 Preview, Cron, 서명 키, Queue 생산/소비 연결이 모두 비활성화된 상태이며, Queue backlog는 0이다. BR6 기록과 시험 DB를 보존한다.
+합성 시험 범위는 승인됐다. 신규 캠페인의 시작·만료일과 실행 슬롯은 미설정이다. 2026-12-10 JST에 새 읽기 자격으로 Observability 사용량을 확인했고, 기존 BR6 실행에서 공식 개별 호출 7개를 다시 조회했다. 시험용 공개 주소와 Preview, Cron, 서명 키, Queue 생산/소비 연결은 모두 비활성화 상태이며, Queue backlog는 0이다. BR6 기록과 시험 DB를 보존한다. [자격 연결과 남은 원격 게이트](observability-resume.md)
 
 ## 계정 증거
 
-- 갱신된 Wrangler 자격으로 계정 수준 Workers/D1/Queue 집계와 재고를 다시 읽었다. 구독과 Observability API는 계속 403이었다. Cloudflare 연결도 인증 범위 부족을 보고했으며, 쓰기 범위를 포함하는 재인증은 진행하지 않았다.
+- Wrangler 자격으로 계정 수준 Workers/D1/Queue 집계와 재고를 읽었다. 이 자격의 구독과 Observability API는 403을 반환했다. Observability 전용 읽기 자격으로 전환한 사용량 조회는 HTTP 200이며 UTC 당일 23,730바이트를 확인했다.
 - 사용자 확인은 Workers Free다. Observability 대시보드는 당일 `0.00 / 0.50 GB`, 한도 도달 0일, 유지 7일로 표시했다. 데이터셋의 이벤트 수는 결제 주기 집계다. 반올림된 오늘 표시를 정확한 0바이트나 슬롯별 증가량으로 기록하지 않는다.
-- 대시보드는 현재 계정의 초기 상태를 확인하는 증거다. 계정 사용량으로 자율 예약을 허용하려면 매 실행에 신선한 읽기 전용 Observability 바이트와 집계 범위·시간의 확인이 필요하다. 섹션의 추가 권한 요청 대상은 해당 계정의 Observability Read 또는 공식 동등 읽기 권한뿐이다. 토큰 전달은 프로젝트 승인 비밀 관리 절차를 따른다. [Observability 사용량 API](https://developers.cloudflare.com/api/observability/methods/usage/)
+- 대시보드는 현재 계정의 초기 상태를 확인하는 증거다. 계정 사용량으로 자율 예약을 허용하려면 Cloudflare 내 실행에서 신선한 읽기 전용 Observability 바이트와 집계 범위·시간 확인이 필요하다. 본 읽기 자격의 권한은 계속 Observability로 한정한다. [Observability 사용량 API](https://developers.cloudflare.com/api/observability/methods/usage/)
 
 ## 격리 D1 보호 구현
 

@@ -1,5 +1,7 @@
 # DEV-R10C Queue 성능과 staging 준비
 
+2026-12-10 JST에 Observability 전용 읽기 자격을 로컬 DPAPI에 연결해 계정 사용량 HTTP 200을 확인했다. Analytics SQL의 BR6 개별 호출 7개를 대조하고 격리 D1 정산 어댑터를 추가했다. Cloudflare 위임 정리와 신규 런타임 계측 조건이 남아 이번 캠페인은 예약하지 않았다. [재개 결과와 남은 게이트](docs/dev-r10c/observability-resume.md)
+
 합성 원격 CPU 시험의 범위가 2026-12-10 JST에 승인됐다. 계정의 Workers Free와 대시보드 사용량을 확인했으며, 실행 전에 지속적인 계정 바이트 계측과 이전 슬롯의 공식 CPU·검역 결과를 검증해야 한다. 신규 원격 시험 일정·자원·공식 표본은 아직 없다. PR #53은 Draft이며 원격 staging 변경 및 병합에 별도 승인이 필요하다. 후속 우선순위는 개인용 자동 수집·Telegram·X 수동 게시 지원이다. [캠페인 준비](docs/dev-r10c/campaign-runbook.md) · [개인 운영 및 앱 경계](docs/dev-r10c/personal-operation-roadmap.md)
 
 DEV-R10C는 지정 시험 경로의 DNS 디코딩, robots 평가 및 원자적 Queue 선점을 최적화했다. 격리 D1의 0004→0012 기존 데이터 보존과 DDL rollback을 시험했다. 운영 D1은 양쪽 0004, 수집·알림은 OFF다. 사용자 승인과 공식 원격 CPU·스키마 검증을 기다리므로 브랜치와 PR은 병합 보류다. [검증 경계](docs/dev-r10c/README.md) · [원격 시험 계획](docs/dev-r10c/remote-test-plan.md)
