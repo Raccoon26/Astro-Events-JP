@@ -6,7 +6,6 @@
 
 `R10C_STAGE_SCOPE`의 JSON에는 `generation`, `db`, `queue`, `dbCount`, `processorVersion`, `fixtureVersion`만 넣는다. 시험 Worker의 활성 배포와 동일 버전의 상세 및 승인된 바인딩을 확인하고 정확한 Cron을 재조회한다. 어느 한 쪽의 상태 코드·버전·일정이 일치하지 않으면 수집을 열지 않는다. 날짜별 설정 비용과 정리 여유를 포함해 계산한 뒤에만 일정을 예약한다. [변경 근거·재개 조건·예산](architecture-review.md)
 
-
 2026-12-10 후속 승인에서 Cloudflare 내부 정지와 실행 차단을 먼저 검증하고, Queue의 물리적 연결 제거만 운영자 절차로 분리했다. 시험 Worker와 계정 계측 준비가 완료된 경우에만 원격 슬롯을 시작한다. [현재 종료 경로 및 승인 조건](queue-stop.md)
 
 합성 시험 범위는 승인됐다. 신규 캠페인의 시작·만료일과 실행 슬롯은 미설정이다. 2026-12-10 JST에 새 읽기 자격으로 Observability 사용량을 확인했고, 기존 BR6 실행에서 공식 개별 호출 7개를 다시 조회했다. 시험용 공개 주소와 Preview, Cron, 서명 키, Queue 생산/소비 연결은 모두 비활성화 상태이며, Queue backlog는 0이다. BR6 기록과 시험 DB를 보존한다. [자격 연결과 남은 원격 게이트](observability-resume.md)
