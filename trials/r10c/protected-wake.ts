@@ -3,6 +3,7 @@ import { type AccountReading, stopCampaign } from './campaign';
 import { shutdownStoppedTrial } from './control-plane';
 import { type InvocationVersions, settleFromAnalytics } from './invocations';
 import { dispatchProtectedSlot, sealClosedCampaign } from './protected-trial';
+import { trialMinuteMs, trialStartDelayMs } from './timing';
 
 type WakeInput = {
   db: D1Database;
@@ -14,18 +15,18 @@ type WakeInput = {
 
 /** The pilot Worker accepts exactly three collection slots and one closeout. */
 export async function superviseProtectedPilot(
-  scheduledTime: number,
+  scheduledAt: number,
   input: WakeInput & { editorToken: string },
   clock = Date.now,
   fetcher = fetch,
 ) {
   if (
-    !Number.isSafeInteger(scheduledTime) ||
-    scheduledTime <= 0 ||
-    scheduledTime > clock()
+    !Number.isSafeInteger(scheduledAt) ||
+    scheduledAt <= 0 ||
+    scheduledAt % trialMinuteMs !== 0 ||
+    scheduledAt > clock()
   )
     return { authorized: false, shutdown: 'ineligible' as const };
-  const scheduledAt = Math.floor(scheduledTime / 60_000) * 60_000;
   const pilot = await input.db
     .prepare(`SELECT closeout_at FROM r10c_campaign_control WHERE id=1 AND closeout_at IS NOT NULL
       AND (SELECT MAX(ordinal) FROM r10c_campaign_slots)=3`)
@@ -67,7 +68,7 @@ export async function closeoutProtectedTrial(
 
   let settled = false;
   try {
-    if (now < scheduledAt + 30_000)
+    if (now - scheduledAt <= trialStartDelayMs)
       settled = await settlePredecessor(
         closeout.ordinal,
         db,
@@ -93,7 +94,7 @@ export async function wakeProtectedTrial(
   if (
     !Number.isSafeInteger(scheduledAt) ||
     scheduledAt <= 0 ||
-    scheduledAt % 60_000 !== 0 ||
+    scheduledAt % trialMinuteMs !== 0 ||
     scheduledAt > now
   )
     return false;
@@ -109,7 +110,7 @@ export async function wakeProtectedTrial(
   if (!due) return false;
 
   try {
-    if (now >= scheduledAt + 30_000) throw Error('MISSED_TRIAL_SLOT');
+    if (now - scheduledAt > trialStartDelayMs) throw Error('MISSED_TRIAL_SLOT');
     if (
       due.ordinal > 1 &&
       !(await settlePredecessor(
@@ -122,7 +123,8 @@ export async function wakeProtectedTrial(
     )
       throw Error('TRIAL_EVIDENCE_UNAVAILABLE');
     const account = await readAccount();
-    if (clock() >= scheduledAt + 30_000) throw Error('MISSED_TRIAL_SLOT');
+    if (clock() - scheduledAt > trialStartDelayMs)
+      throw Error('MISSED_TRIAL_SLOT');
     return await dispatchProtectedSlot(db, queue, scheduledAt, account, clock);
   } catch {
     await stopCampaign(db, clock());

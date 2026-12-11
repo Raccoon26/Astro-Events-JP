@@ -1,6 +1,7 @@
 import { DAILY_BUDGET } from '../../src/budget';
+import { trialCollectionMs, trialMinuteMs, trialStartDelayMs } from './timing';
 
-const minute = 60_000;
+const minute = trialMinuteMs;
 const day = 1440 * minute;
 export const maxCampaignSlots = 1200;
 const maxDailySlots = 100;
@@ -90,6 +91,7 @@ export async function initializeCampaign(
       !count(at) ||
       at % minute !== 0 ||
       at <= last ||
+      (i > 0 && at - last < trialStartDelayMs + trialCollectionMs) ||
       at >= expiresAt ||
       (variant !== 'br6' && variant !== 'r10c') ||
       (i < 3 && variant !== 'r10c') ||
@@ -105,7 +107,7 @@ export async function initializeCampaign(
     closeoutAt !== undefined &&
     (!count(closeoutAt) ||
       closeoutAt % minute !== 0 ||
-      closeoutAt < last + minute ||
+      closeoutAt - last < trialStartDelayMs + trialCollectionMs ||
       closeoutAt >= expiresAt)
   )
     throw Error('INVALID_CAMPAIGN_CLOSEOUT');
@@ -130,7 +132,6 @@ export async function initializeCampaign(
 
 const active =
   'EXISTS (SELECT 1 FROM r10c_campaign_control WHERE id=1 AND stopped=0 AND stopped_at IS NULL AND opens_at<=?1 AND expires_at>?1)';
-const activeSlotMs = 30_000;
 
 /** Terminal for this manifest, including after a restart or a stale enable. */
 export async function stopCampaign(db: D1Database, now: number) {
@@ -154,7 +155,8 @@ export async function reserveCampaignSlot(
     !count(scheduledAt) ||
     scheduledAt % minute !== 0 ||
     now < scheduledAt ||
-    now >= scheduledAt + activeSlotMs ||
+    now - scheduledAt > trialStartDelayMs ||
+    Math.floor(now / day) !== Math.floor(scheduledAt / day) ||
     account.plan !== 'free' ||
     !count(account.measuredAt) ||
     account.measuredAt > now ||

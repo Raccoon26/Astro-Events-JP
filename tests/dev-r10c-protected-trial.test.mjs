@@ -4,6 +4,7 @@ import { trialHostname } from '../src/unattended/trial-transport';
 import { stopCampaign } from '../trials/r10c/campaign';
 import { shutdownStoppedTrial } from '../trials/r10c/control-plane';
 import {
+  archiveStoppedTrial,
   dispatchProtectedSlot,
   initializeProtectedTrial,
   protectedFixture,
@@ -14,16 +15,17 @@ import {
   superviseProtectedPilot,
   wakeProtectedTrial,
 } from '../trials/r10c/protected-wake';
+import { resolveTrialTick } from '../trials/r10c/timing';
 
 const start = Date.parse('2026-12-11T00:00:00Z');
 const slots = [0, 1, 2].map((i) => ({
-  at: start + i * 60_000,
+  at: start + i * 180_000,
   variant: 'r10c',
 }));
 const manifest = {
   opensAt: start,
-  expiresAt: start + 240_000,
-  closeoutAt: start + 180_000,
+  expiresAt: start + 720_000,
+  closeoutAt: start + 540_000,
   builds: { br6: 'a'.repeat(64), r10c: 'b'.repeat(64) },
   slots,
 };
@@ -113,14 +115,17 @@ async function harness(
   };
 }
 
-it('runs only the four admitted messages and serves each fixture path once', async () => {
+it('runs all four messages and serves each fixture path once after the last eligible start', async () => {
   const { env, pending, fetch, deliver, serve } = await harness();
   expect((await serve(robotsRequest(), env)).status).toBe(404);
-  const results = await Promise.all([
-    dispatch(env.TRIAL_QUEUE),
-    dispatch(env.TRIAL_QUEUE),
-  ]);
+  time += 120_000;
+  const late = () =>
+    dispatchProtectedSlot(db, env.TRIAL_QUEUE, start, usage(time), clock);
+  const results = await Promise.all([late(), late()]);
   expect(results.filter(Boolean)).toHaveLength(1);
+  expect(
+    await db.prepare('SELECT deadline FROM r10br5_stage').first('deadline'),
+  ).toBe(time + 30_000);
   for (const phase of [0, 2, 4, 6]) {
     time += 1100;
     const next = pending.shift();
@@ -139,6 +144,55 @@ it('runs only the four admitted messages and serves each fixture path once', asy
       .prepare('SELECT COUNT(*) FROM r10c_fixture_receipts')
       .first('COUNT(*)'),
   ).toBe(2);
+});
+
+it('blocks the first DNS and HTTPS effects after 30 seconds from a delayed claim', async () => {
+  const resolve = vi.fn(async () => ({ a: ['1.1.1.1'], aaaa: [] }));
+  const { env, pending, fetch, deliver } = await harness(resolve);
+  time += 92_000;
+  expect(
+    await dispatchProtectedSlot(db, env.TRIAL_QUEUE, start, usage(time), clock),
+  ).toBe(true);
+  time += 30_000;
+  await deliver(pending.shift());
+  expect(resolve).not.toHaveBeenCalled();
+  expect(fetch).not.toHaveBeenCalled();
+  expect(env.TRIAL_QUEUE.send).toHaveBeenCalledTimes(1);
+});
+
+it('archives a verified terminal run and provisions distinct stopped controls', async () => {
+  await expect(archiveStoppedTrial(db, start)).rejects.toThrow(
+    'ARCHIVE_TRIAL_NOT_CLOSED',
+  );
+  await stopCampaign(db, time);
+  await db
+    .prepare(
+      'UPDATE r10c_campaign_control SET shutdown_verified_at=? WHERE id=1',
+    )
+    .bind(time)
+    .run();
+  await archiveStoppedTrial(db, start);
+  const delta = 86_400_000;
+  await initializeProtectedTrial(
+    db,
+    {
+      ...manifest,
+      opensAt: start + delta,
+      expiresAt: manifest.expiresAt + delta,
+      closeoutAt: manifest.closeoutAt + delta,
+      slots: slots.map((slot) => ({ ...slot, at: slot.at + delta })),
+    },
+    start,
+  );
+  expect(await stopped('r10c_campaign_control')).toBe(1);
+  expect(await stopped(`archive_${start}_r10c_campaign_control`)).toBe(1);
+  expect(
+    await db
+      .prepare(
+        `SELECT count(*) AS slots FROM archive_${start}_r10c_campaign_slots`,
+      )
+      .first('slots'),
+  ).toBe(3);
 });
 
 it('persists terminal state, rejects all residual effects and ignores a stale enable', async () => {
@@ -227,7 +281,11 @@ const officialRows = (slotStart, claimOffset = 0) =>
     invocationType,
     scriptVersion: version,
     timestamp: new Date(
-      slotStart + offset * 1000 + (invocationType === 'cron' ? 0 : claimOffset),
+      slotStart +
+        offset * 1000 +
+        (invocationType === 'cron'
+          ? Math.max(0, claimOffset - 1000)
+          : claimOffset),
     )
       .toISOString()
       .slice(0, 19)
@@ -343,11 +401,20 @@ it('settles the third pilot slot on its own closeout wake and verifies shutdown 
   const fetcher = editorMock();
   const query = vi.fn(async ({ params }) => ({
     rows: 7,
-    data: officialRows(Date.parse(params.start), 2_000),
+    data: officialRows(Date.parse(params.start), 62_000),
   }));
   const tick = () =>
     superviseProtectedPilot(
-      time,
+      resolveTrialTick(
+        'test-cron',
+        time,
+        Object.fromEntries(
+          [...slots.map(({ at }) => at), manifest.closeoutAt].map((at) => [
+            at,
+            'test-cron',
+          ]),
+        ),
+      ),
       {
         db,
         queue: env.TRIAL_QUEUE,
@@ -360,7 +427,7 @@ it('settles the third pilot slot on its own closeout wake and verifies shutdown 
       fetcher,
     );
   for (const slot of slots) {
-    time = slot.at + 2_000;
+    time = slot.at + 62_000;
     expect((await tick()).result).toBe(true);
     for (const _ of [0, 2, 4, 6]) {
       time += 1100;
@@ -368,7 +435,7 @@ it('settles the third pilot slot on its own closeout wake and verifies shutdown 
     }
   }
   expect(fetcher).not.toHaveBeenCalled();
-  time = manifest.closeoutAt + 14_000;
+  time = manifest.closeoutAt + 61_000;
   expect(await tick()).toMatchObject({
     authorized: true,
     result: 'settled',

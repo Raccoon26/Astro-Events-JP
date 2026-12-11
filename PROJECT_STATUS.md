@@ -1,5 +1,7 @@
 # DEV-R10C Queue 성능과 staging 준비
 
+2026-12-11 JST에 합성 시험의 Cron 시작 허용 범위를 120초로 조정하고 지연된 Cloudflare 예약 두 건을 검증했다. 수집 1/3회가 서명과 D1 검역까지 완료됐다. 첫 감독 호출 CPU가 19.593ms로 10ms를 초과해 정산 성공은 0/3회다. 다음 슬롯의 신규 수집을 차단하고 D1 영속 정지, Cron·공개 주소·Preview 자동 종료와 후속 Queue 연결 제거를 확인했다. 장기 시험 0/1,200회이며 DEV-R10C는 감독 CPU 보완 대기다. [Cron 지연과 Pilot 실측 보고서](docs/dev-r10c/cron-delay-retry.md)
+
 2026-12-11 JST에 빈 시험 D1과 격리 Queue 연결을 준비하고 Cloudflare 내부 계측을 통과했다. 첫 Pilot 예약 호출이 48초 늦게 도착해 30초 시작 기한에서 차단됐다. 예약 호출 1회, 수집 선점·정산 0/3, 장기 수집 0/1,200이다. Worker의 영속 정지 및 자동 종료와 이후 Queue 연결 제거를 확인했다. [실제 Pilot과 종료 보고서](docs/dev-r10c/pilot-preparation.md)
 
 2026-12-11 JST에 Cloudflare 진단 Cron 4회를 실행했다. 지연된 예약 시각을 승인된 슬롯에 대응시키고 Worker 제어 API의 리다이렉트 처리를 보완했다. 종료 전용 호출에서 격리 D1 정지, Cron 해제 및 시험 Worker 3개의 공개 주소·Preview·서명 키 비활성을 확인했다. 계정 사용량의 Worker 내부 계측과 수집 Pilot은 보류다. Pilot 및 장기 수집 실증은 각각 0/3, 0/1,200이다. 시험 자원과 남은 시작 조건은 [원격 진단 보고서](docs/dev-r10c/runtime-diagnostic.md)에 기록했다.

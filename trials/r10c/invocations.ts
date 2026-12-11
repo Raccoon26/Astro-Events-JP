@@ -1,4 +1,5 @@
 import { type InvocationEvidence, settleCampaignSlot } from './campaign';
+import { trialCollectionMs, trialStartDelayMs } from './timing';
 
 const roster = [
   ['astro-r10br2-trial', 'cron', ['cron']],
@@ -45,9 +46,9 @@ export function officialInvocations(
     !metric(completedAt) ||
     !metric(scheduledAt) ||
     scheduledAt > startedAt ||
-    startedAt - scheduledAt >= 30_000 ||
+    startedAt - scheduledAt > trialStartDelayMs ||
     completedAt < startedAt ||
-    completedAt - startedAt > 30_000
+    completedAt - startedAt > trialCollectionMs
   )
     return null;
   const first = Math.floor(startedAt / 1000) * 1000;
@@ -120,10 +121,10 @@ export async function settleFromAnalytics(
   if (
     ![scheduledAt, startedAt, completedAt, now].every(metric) ||
     startedAt < scheduledAt ||
-    startedAt - scheduledAt >= 30_000 ||
+    startedAt - scheduledAt > trialStartDelayMs ||
     completedAt < startedAt ||
     completedAt > now ||
-    completedAt - startedAt > 30_000 ||
+    completedAt - startedAt > trialCollectionMs ||
     completedAt >= 8.64e15 - 1000
   )
     return false;

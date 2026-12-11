@@ -174,7 +174,7 @@ describe('isolated R10C campaign protection', () => {
     ])
       expect(await reserve(slots[0], reading(start, changes))).toBeNull();
     expect(
-      await reserveCampaignSlot(db, start, start + 30_000, reading(start)),
+      await reserveCampaignSlot(db, start, start + 120_001, reading(start)),
     ).toBeNull();
     expect(await reserve(slots[0])).not.toBeNull();
     expect(await settleCampaignSlot(db, start + day, proof(slots[0]))).toBe(
