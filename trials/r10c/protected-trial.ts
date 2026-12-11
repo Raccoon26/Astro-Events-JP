@@ -7,6 +7,7 @@ import {
   type CampaignManifest,
   initializeCampaign,
   maxCampaignSlots,
+  personalPilotLimit,
   supervisorMeterSchema,
 } from './campaign';
 import { openTrial, sendProtected } from './dispatch';
@@ -142,6 +143,8 @@ export async function initializeProtectedTrial(
   archivedOpensAt?: number | readonly number[],
   closedDiagnostics: readonly number[] = [],
 ) {
+  if (manifest.personalPilot && !manifest.stagedCrons)
+    throw Error('PERSONAL_PILOT_SCHEDULE_REQUIRED');
   const tables = await excludeClosedDiagnostics(
     db,
     await trialTableNames(db),
@@ -154,7 +157,8 @@ export async function initializeProtectedTrial(
   } else {
     const history =
       typeof archivedOpensAt === 'number' ? [archivedOpensAt] : archivedOpensAt;
-    if (history.length < 1 || history.length > 3)
+    const archiveLimit = manifest.personalPilot ? personalPilotLimit : 3;
+    if (history.length < 1 || history.length > archiveLimit)
       throw Error('ARCHIVE_SCHEMA_MISMATCH');
     requireTableInventory(
       tables,

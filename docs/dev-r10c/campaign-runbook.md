@@ -1,5 +1,7 @@
 # DEV-R10C 원격 실증 준비와 실행 게이트
 
+이 문서의 초기 3회 및 장기 시험 수치는 역사적 연구 계획이다. 개인용 운영 시험에는 2026-12-12 승인된 누적 Pilot 10회 및 후속 안정성 30회 기준을 적용한다. [개인용 운영 검증 기준](personal-operation-acceptance.md)
+
 ## 신규 staged 세대 준비
 
 시험 설치기는 `initializeProtectedTrial`에 `{ ...manifest, stagedCrons: cronFor }`를 전달한다. 이전 캠페인의 완전 종료·버전·스코프·선점 수는 기존 원장에서 먼저 검증한다. 새 격리 세대가 정지 상태에서 생성된 뒤 `r10c_supervisor_ticks` 행 수가 `3 × 슬롯 수 + 4`인지, 각 UTC 시각과 Cron이 승인본과 일치하는지 대조한다. 필드가 빠진 과거 스크립트는 새 감독 버전의 설치기로 사용할 수 없다.

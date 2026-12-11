@@ -5,6 +5,7 @@ const minute = trialMinuteMs;
 const day = 1440 * minute;
 export const maxCampaignSlots = 1200;
 const maxDailySlots = 100;
+export const personalPilotLimit = 10;
 const storeLimit = 32_000_000;
 
 const limits = {
@@ -25,11 +26,14 @@ export const stagedSlotReservation = {
 } as const satisfies Record<Metric, number>;
 type Variant = 'br6' | 'r10c';
 type Slot = { at: number; variant: Variant };
-export type CampaignManifest = {
+type PilotScope =
+  | { personalPilot?: false; priorPilotCollections?: 1 | 2 }
+  | { personalPilot: true; priorPilotCollections: number };
+
+export type CampaignManifest = PilotScope & {
   opensAt: number;
   expiresAt: number;
   closeoutAt?: number;
-  priorPilotCollections?: 1 | 2;
   builds: Record<Variant, string>;
   slots: readonly Slot[];
 };
@@ -82,6 +86,16 @@ export async function initializeCampaign(
 ) {
   const { opensAt, expiresAt, closeoutAt, builds, slots } = manifest;
   const prior = manifest.priorPilotCollections ?? 0;
+  const validPilot = manifest.personalPilot
+    ? count(prior) &&
+      prior >= 2 &&
+      slots.length >= 1 &&
+      slots.length <= 3 &&
+      prior + slots.length <= personalPilotLimit &&
+      closeoutAt !== undefined
+    : [0, 1, 2].includes(prior) &&
+      slots.length >= 3 - prior &&
+      (prior === 0 || (slots.length === 3 - prior && closeoutAt !== undefined));
   if (
     !count(opensAt) ||
     opensAt === 0 ||
@@ -90,9 +104,7 @@ export async function initializeCampaign(
     expiresAt % minute !== 0 ||
     expiresAt <= opensAt ||
     Math.floor((expiresAt - 1) / day) - Math.floor(opensAt / day) >= 12 ||
-    ![0, 1, 2].includes(prior) ||
-    slots.length < 3 - prior ||
-    (prior > 0 && (slots.length !== 3 - prior || closeoutAt === undefined)) ||
+    !validPilot ||
     slots.length > maxCampaignSlots ||
     !/^[0-9a-f]{64}$/.test(builds.br6) ||
     !/^[0-9a-f]{64}$/.test(builds.r10c) ||

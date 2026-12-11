@@ -1,7 +1,11 @@
 import { convertV4MiniflareOptions, Miniflare } from 'miniflare';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { trialHostname } from '../src/unattended/trial-transport';
-import { stopCampaign, supervisorMeterSchema } from '../trials/r10c/campaign';
+import {
+  initializeCampaign,
+  stopCampaign,
+  supervisorMeterSchema,
+} from '../trials/r10c/campaign';
 import {
   shutdownStagedTrial,
   shutdownStoppedTrial,
@@ -241,6 +245,64 @@ it('deducts previously claimed pilot slots even when their quarantine did not se
       .prepare('SELECT count(*) AS n FROM r10c_supervisor_meter')
       .first('n'),
   ).toBe(0);
+});
+
+it('allows three staged personal pilot slots after two archived claims', async () => {
+  await db
+    .prepare('UPDATE r10c_campaign_slots SET claimed_at=at WHERE ordinal<=2')
+    .run();
+  await stopCampaign(db, time);
+  await db
+    .prepare('UPDATE r10c_campaign_control SET shutdown_verified_at=?')
+    .bind(start)
+    .run();
+  await archiveStoppedTrial(db, start);
+  const opensAt = start + 86_400_000;
+  const at = [3, 18, 33].map((min) => opensAt + min * 60_000);
+  const closeoutAt = opensAt + 45 * 60_000;
+  const expiresAt = opensAt + 48 * 60_000;
+  const next = {
+    ...manifest,
+    opensAt,
+    expiresAt,
+    closeoutAt,
+    slots: at.map((at) => ({ at, variant: 'r10c' })),
+    personalPilot: true,
+    priorPilotCollections: 2,
+  };
+  const stagedCrons = Object.fromEntries(
+    supervisorTicks(at, opensAt, closeoutAt, expiresAt).map(({ at }) => [
+      at,
+      '3 * * * *',
+    ]),
+  );
+  await expect(initializeProtectedTrial(db, next, start)).rejects.toThrow(
+    'PERSONAL_PILOT_SCHEDULE_REQUIRED',
+  );
+  await expect(
+    initializeProtectedTrial(
+      db,
+      { ...next, stagedCrons, priorPilotCollections: 1 },
+      start,
+    ),
+  ).rejects.toThrow('PILOT_COLLECTION_COUNT_MISMATCH');
+  await initializeProtectedTrial(db, { ...next, stagedCrons }, start);
+  expect(await stopped('r10c_campaign_control')).toBe(1);
+  expect(
+    await db
+      .prepare('SELECT count(*) AS n FROM r10c_supervisor_ticks')
+      .first('n'),
+  ).toBe(13);
+});
+
+it('rejects personal schedules that would exceed ten cumulative pilot claims', async () => {
+  await expect(
+    initializeCampaign(db, {
+      ...manifest,
+      personalPilot: true,
+      priorPilotCollections: 8,
+    }),
+  ).rejects.toThrow('INVALID_CAMPAIGN_MANIFEST');
 });
 
 it('preserves isolated profiling tables and requires verified closure before rotation', async () => {
