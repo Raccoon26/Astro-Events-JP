@@ -1,5 +1,7 @@
 # DEV-R10C Queue 성능과 staging 준비
 
+2026-12-12 04:26 JST 합성 Pilot은 서명·검역까지 21.091초에 도달했다. 첫 robots·DNS Queue 공식 CPU가 10.099ms여서 정산을 거부하고 D1 영속 정지와 자동 종료를 확인했다. 누적 Pilot 3/10회, 연속 성공 0/3회, PC 완전 종료 0회, 안정성 0/30회다. PR #53은 Draft이며 DEV-R10D 착수는 대기 중이다. [개인용 기준 및 호출별 CPU](docs/dev-r10c/personal-operation-acceptance.md)
+
 2026-12-12 JST 사용자 승인으로 개인용 초기 운영은 누적 Pilot 최대 10회, 동일 후보 연속 3회 성공과 PC 완전 종료 1회, 후속 30회 중 29회 이상 성공을 적용한다. 기존 합성 수집 2회·성공 정산 0회와 연구 목표를 보존한다. [개인용 운영 검증 기준](docs/dev-r10c/personal-operation-acceptance.md)
 
 DEV-R10C는 감독 시간표를 시험 D1에 봉인하고 선점·Queue 단계 준비를 단순화했다. 합성 3슬롯에서 선점 SQL은 27→15문장이다. 후보 진단 버전의 배포·상세·Cron 조회가 일치하지 않아 원격 CPU와 Pilot은 보류했다. 누적 수집 2/3회, 성공 정산 0회, 장기 시험 0회다. 원본 시험 배포와 영속 정지 상태로 복원했으며 PR #53은 Draft다. [측정값·운영 기준 변경 제안](docs/dev-r10c/architecture-review.md)
