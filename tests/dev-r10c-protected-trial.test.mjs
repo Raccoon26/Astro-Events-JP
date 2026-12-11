@@ -213,7 +213,7 @@ const scriptVersions = {
   'astro-r10br5-processor': version,
   'astro-r10br2-fixture': version,
 };
-const officialRows = (slotStart) =>
+const officialRows = (slotStart, claimOffset = 0) =>
   [
     ['astro-r10br2-trial', 'cron', 0],
     ['astro-r10br5-processor', 'queue', 1],
@@ -226,7 +226,9 @@ const officialRows = (slotStart) =>
     scriptName,
     invocationType,
     scriptVersion: version,
-    timestamp: new Date(slotStart + offset * 1000)
+    timestamp: new Date(
+      slotStart + offset * 1000 + (invocationType === 'cron' ? 0 : claimOffset),
+    )
       .toISOString()
       .slice(0, 19)
       .replace('T', ' '),
@@ -341,7 +343,7 @@ it('settles the third pilot slot on its own closeout wake and verifies shutdown 
   const fetcher = editorMock();
   const query = vi.fn(async ({ params }) => ({
     rows: 7,
-    data: officialRows(Date.parse(params.start)),
+    data: officialRows(Date.parse(params.start), 2_000),
   }));
   const tick = () =>
     superviseProtectedPilot(

@@ -37,16 +37,22 @@ export function officialInvocations(
   versions: InvocationVersions,
   startedAt: number,
   completedAt: number,
+  scheduledAt = startedAt,
 ): InvocationEvidence[] | null {
   if (
     rows.length !== 7 ||
     !metric(startedAt) ||
     !metric(completedAt) ||
+    !metric(scheduledAt) ||
+    scheduledAt > startedAt ||
+    startedAt - scheduledAt >= 30_000 ||
     completedAt < startedAt ||
     completedAt - startedAt > 30_000
   )
     return null;
   const first = Math.floor(startedAt / 1000) * 1000;
+  // The supervisor starts before it checks account usage and claims collection.
+  const cronFirst = Math.floor(scheduledAt / 1000) * 1000;
   const last = Math.floor(completedAt / 1000) * 1000;
   const evidence: InvocationEvidence[] = [];
   for (const [name, kind, phases] of roster) {
@@ -58,13 +64,14 @@ export function officialInvocations(
       .map((row) => ({ row, at: unixSecond(row.timestamp) }))
       .sort((a, b) => a.at - b.at);
     if (entries.length !== phases.length) return null;
-    let prior = first - 1000;
+    let prior = (kind === 'cron' ? cronFirst : first) - 1000;
     for (const [index, { row, at }] of entries.entries()) {
       const phase = phases[index];
       if (
         !phase ||
         !Number.isFinite(at) ||
         at <= prior ||
+        (kind === 'cron' && at > first) ||
         at > last ||
         row.scriptVersion !== version ||
         row.invocationType !== kind ||
@@ -113,6 +120,7 @@ export async function settleFromAnalytics(
   if (
     ![scheduledAt, startedAt, completedAt, now].every(metric) ||
     startedAt < scheduledAt ||
+    startedAt - scheduledAt >= 30_000 ||
     completedAt < startedAt ||
     completedAt > now ||
     completedAt - startedAt > 30_000 ||
@@ -124,7 +132,7 @@ export async function settleFromAnalytics(
     result = await analytics.query<Row>({
       query: invocationQuery,
       params: {
-        start: new Date(Math.floor(startedAt / 1000) * 1000).toISOString(),
+        start: new Date(Math.floor(scheduledAt / 1000) * 1000).toISOString(),
         end: new Date(
           Math.floor(completedAt / 1000) * 1000 + 1000,
         ).toISOString(),
@@ -139,6 +147,7 @@ export async function settleFromAnalytics(
     versions,
     startedAt,
     completedAt,
+    scheduledAt,
   );
   if (!invocations) return false;
   return settleCampaignSlot(db, now, {

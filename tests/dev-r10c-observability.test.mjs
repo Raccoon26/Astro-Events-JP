@@ -73,8 +73,9 @@ describe('official Analytics SQL invocation evidence', () => {
     const result = officialInvocations(
       rows().reverse(),
       source,
-      start,
+      start + 2_100,
       completed,
+      start,
     );
     expect(result.map(({ phase }) => phase)).toEqual([
       'cron',
@@ -96,20 +97,35 @@ describe('official Analytics SQL invocation evidence', () => {
 
   it('blocks missing, sampled, out-of-window, ambiguous or wrong-version rows', () => {
     expect(
-      officialInvocations(rows().slice(0, 6), source, start, completed),
+      officialInvocations(
+        rows().slice(0, 6),
+        source,
+        start + 2_100,
+        completed,
+        start,
+      ),
     ).toBeNull();
     expect(
-      officialInvocations([...rows(), rows()[0]], source, start, completed),
+      officialInvocations(
+        [...rows(), rows()[0]],
+        source,
+        start + 2_100,
+        completed,
+        start,
+      ),
     ).toBeNull();
     for (const change of [
       { sampleInterval: 2 },
       { timestamp: '2026-12-10 00:00:30' },
       { timestamp: '2026-12-10 00:00:04' },
+      { timestamp: '2026-12-10 00:00:01' },
       { scriptVersion: 'different' },
     ]) {
       const samples = rows();
       Object.assign(samples[1], change);
-      expect(officialInvocations(samples, source, start, completed)).toBeNull();
+      expect(
+        officialInvocations(samples, source, start + 2_100, completed, start),
+      ).toBeNull();
     }
   });
 
@@ -124,7 +140,7 @@ describe('official Analytics SQL invocation evidence', () => {
       .mockResolvedValueOnce(result);
     const receipt = {
       scheduledAt: start,
-      startedAt: start + 100,
+      startedAt: start + 2_100,
       completedAt: completed,
       build: 'a'.repeat(64),
       verifiedQuarantine: true,
