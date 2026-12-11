@@ -77,11 +77,13 @@ async function excludeClosedDiagnostics(
     const diagnosticTables = remaining.filter((table) =>
       table.startsWith(prefix),
     );
+    const staged = diagnosticTables.includes(prefix + 'r10c_supervisor_ticks');
     requireTableInventory(diagnosticTables, [
       ...trialTables
-        .filter((table) => table !== 'r10c_fixture_receipts')
+        .filter((table) => staged || table !== 'r10c_fixture_receipts')
         .map((table) => prefix + table),
       prefix + 'r10c_supervisor_meter',
+      ...(staged ? [prefix + 'r10c_supervisor_ticks'] : []),
     ]);
     const terminal = await db
       .prepare(`SELECT 1 FROM ${prefix}r10c_campaign_control

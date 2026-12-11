@@ -305,51 +305,57 @@ it('rejects personal schedules that would exceed ten cumulative pilot claims', a
   ).rejects.toThrow('INVALID_CAMPAIGN_MANIFEST');
 });
 
-it('preserves isolated profiling tables and requires verified closure before rotation', async () => {
-  const measured = start + 60_000;
-  const prefix = `r10c_cpu_${measured}_`;
-  const inventory = [
-    'r10c_campaign_slots',
-    'r10c_supervisor_meter',
-    'r10br2_control',
-    'r10br2_slots',
-    'r10br4_arm',
-    'r10br4_result',
-    'r10br4_quarantine',
-    'r10br5_stage',
-  ];
-  await db.batch([
-    ...inventory.map((table) =>
-      db.prepare(`CREATE TABLE ${prefix}${table}(id INTEGER)`),
-    ),
-    db.prepare(`CREATE TABLE ${prefix}r10c_campaign_control (
+it.each([false, true])(
+  'preserves isolated profiling tables and requires verified closure before rotation (staged=%s)',
+  async (staged) => {
+    const measured = start + 60_000;
+    const prefix = `r10c_cpu_${measured}_`;
+    const inventory = [
+      'r10c_campaign_slots',
+      'r10c_supervisor_meter',
+      'r10br2_control',
+      'r10br2_slots',
+      'r10br4_arm',
+      'r10br4_result',
+      'r10br4_quarantine',
+      'r10br5_stage',
+      ...(staged ? ['r10c_supervisor_ticks', 'r10c_fixture_receipts'] : []),
+    ];
+    await db.batch([
+      ...inventory.map((table) =>
+        db.prepare(`CREATE TABLE ${prefix}${table}(id INTEGER)`),
+      ),
+      db.prepare(`CREATE TABLE ${prefix}r10c_campaign_control (
       id INTEGER, opens_at INTEGER, stopped INTEGER, stopped_at INTEGER, shutdown_verified_at INTEGER
     )`),
-    db
-      .prepare(
-        `INSERT INTO ${prefix}r10c_campaign_control VALUES(1,?,1,?,NULL)`,
-      )
-      .bind(measured, measured),
-  ]);
-  await stopCampaign(db, time);
-  await db
-    .prepare('UPDATE r10c_campaign_control SET shutdown_verified_at=?')
-    .bind(start)
-    .run();
-  await expect(archiveStoppedTrial(db, start, [], [measured])).rejects.toThrow(
-    'DIAGNOSTIC_NOT_CLOSED',
-  );
-  await db
-    .prepare(`UPDATE ${prefix}r10c_campaign_control SET shutdown_verified_at=?`)
-    .bind(measured)
-    .run();
-  await archiveStoppedTrial(db, start, [], [measured]);
-  expect(
+      db
+        .prepare(
+          `INSERT INTO ${prefix}r10c_campaign_control VALUES(1,?,1,?,NULL)`,
+        )
+        .bind(measured, measured),
+    ]);
+    await stopCampaign(db, time);
     await db
-      .prepare(`SELECT stopped FROM ${prefix}r10c_campaign_control`)
-      .first('stopped'),
-  ).toBe(1);
-});
+      .prepare('UPDATE r10c_campaign_control SET shutdown_verified_at=?')
+      .bind(start)
+      .run();
+    await expect(
+      archiveStoppedTrial(db, start, [], [measured]),
+    ).rejects.toThrow('DIAGNOSTIC_NOT_CLOSED');
+    await db
+      .prepare(
+        `UPDATE ${prefix}r10c_campaign_control SET shutdown_verified_at=?`,
+      )
+      .bind(measured)
+      .run();
+    await archiveStoppedTrial(db, start, [], [measured]);
+    expect(
+      await db
+        .prepare(`SELECT stopped FROM ${prefix}r10c_campaign_control`)
+        .first('stopped'),
+    ).toBe(1);
+  },
+);
 
 it('persists terminal state, rejects all residual effects and ignores a stale enable', async () => {
   const { env, pending, fetch, deliver, serve } = await harness();
