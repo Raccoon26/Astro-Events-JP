@@ -16,12 +16,20 @@ const limits = {
 } as const;
 
 type Metric = keyof typeof limits;
+export const stagedSlotReservation = {
+  requests: 11,
+  reads: 220,
+  writes: 60,
+  queueOps: 16,
+  telemetryBytes: 125_000,
+} as const satisfies Record<Metric, number>;
 type Variant = 'br6' | 'r10c';
 type Slot = { at: number; variant: Variant };
 export type CampaignManifest = {
   opensAt: number;
   expiresAt: number;
   closeoutAt?: number;
+  priorPilotCollections?: 1 | 2;
   builds: Record<Variant, string>;
   slots: readonly Slot[];
 };
@@ -43,6 +51,8 @@ export const campaignSchema = [
     id INTEGER PRIMARY KEY CHECK(id=1), opens_at INTEGER NOT NULL,
     expires_at INTEGER NOT NULL, stopped INTEGER NOT NULL DEFAULT 0 CHECK(stopped IN(0,1)),
     stopped_at INTEGER, closeout_at INTEGER, closeout_claimed_at INTEGER,
+    shutdown_prepare_attempts INTEGER NOT NULL DEFAULT 0 CHECK(shutdown_prepare_attempts BETWEEN 0 AND 2),
+    shutdown_prepared_at INTEGER,
     shutdown_attempts INTEGER NOT NULL DEFAULT 0 CHECK(shutdown_attempts BETWEEN 0 AND 2),
     shutdown_verified_at INTEGER
   )`,
@@ -55,6 +65,12 @@ export const campaignSchema = [
   )`,
 ] as const;
 
+export const supervisorMeterSchema = `CREATE TABLE r10c_supervisor_meter(
+  slot INTEGER PRIMARY KEY REFERENCES r10c_campaign_slots(at),
+  generation INTEGER NOT NULL, account TEXT NOT NULL, started_at INTEGER NOT NULL,
+  recorded_at INTEGER, payload TEXT, settlement_started_at INTEGER
+)`;
+
 function count(value: number) {
   return Number.isSafeInteger(value) && value >= 0;
 }
@@ -65,6 +81,7 @@ export async function initializeCampaign(
   manifest: CampaignManifest,
 ) {
   const { opensAt, expiresAt, closeoutAt, builds, slots } = manifest;
+  const prior = manifest.priorPilotCollections ?? 0;
   if (
     !count(opensAt) ||
     opensAt === 0 ||
@@ -73,7 +90,9 @@ export async function initializeCampaign(
     expiresAt % minute !== 0 ||
     expiresAt <= opensAt ||
     Math.floor((expiresAt - 1) / day) - Math.floor(opensAt / day) >= 12 ||
-    slots.length < 3 ||
+    ![0, 1, 2].includes(prior) ||
+    slots.length < 3 - prior ||
+    (prior > 0 && (slots.length !== 3 - prior || closeoutAt === undefined)) ||
     slots.length > maxCampaignSlots ||
     !/^[0-9a-f]{64}$/.test(builds.br6) ||
     !/^[0-9a-f]{64}$/.test(builds.r10c) ||
@@ -149,6 +168,7 @@ export async function reserveCampaignSlot(
   scheduledAt: number,
   now: number,
   account: AccountReading,
+  mode?: 'staged',
 ) {
   if (
     !count(now) ||
@@ -176,7 +196,9 @@ export async function reserveCampaignSlot(
 
   let reservationsAvailable = maxDailySlots;
   for (const key of Object.keys(limits) as Metric[]) {
-    const [reservation, accountStop] = limits[key];
+    const [baselineReservation, accountStop] = limits[key];
+    const reservation =
+      mode === 'staged' ? stagedSlotReservation[key] : baselineReservation;
     if (!count(account[key])) return null;
     reservationsAvailable = Math.min(
       reservationsAvailable,

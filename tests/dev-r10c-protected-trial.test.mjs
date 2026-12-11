@@ -1,8 +1,11 @@
 import { convertV4MiniflareOptions, Miniflare } from 'miniflare';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { trialHostname } from '../src/unattended/trial-transport';
-import { stopCampaign } from '../trials/r10c/campaign';
-import { shutdownStoppedTrial } from '../trials/r10c/control-plane';
+import { stopCampaign, supervisorMeterSchema } from '../trials/r10c/campaign';
+import {
+  shutdownStagedTrial,
+  shutdownStoppedTrial,
+} from '../trials/r10c/control-plane';
 import {
   archiveStoppedTrial,
   dispatchProtectedSlot,
@@ -15,6 +18,10 @@ import {
   superviseProtectedPilot,
   wakeProtectedTrial,
 } from '../trials/r10c/protected-wake';
+import {
+  superviseStagedTick,
+  supervisorTicks,
+} from '../trials/r10c/staged-supervisor';
 import { resolveTrialTick } from '../trials/r10c/timing';
 
 const start = Date.parse('2026-12-11T00:00:00Z');
@@ -195,6 +202,92 @@ it('archives a verified terminal run and provisions distinct stopped controls', 
   ).toBe(3);
 });
 
+it('deducts previously claimed pilot slots even when their quarantine did not settle', async () => {
+  await db
+    .prepare('UPDATE r10c_campaign_slots SET claimed_at=? WHERE ordinal=1')
+    .bind(start)
+    .run();
+  await stopCampaign(db, time);
+  await db
+    .prepare('UPDATE r10c_campaign_control SET shutdown_verified_at=?')
+    .bind(start)
+    .run();
+  await archiveStoppedTrial(db, start);
+  const opensAt = start + 86_400_000;
+  const next = {
+    ...manifest,
+    opensAt,
+    expiresAt: opensAt + 60 * 60_000,
+    closeoutAt: opensAt + 45 * 60_000,
+    slots: [3, 18].map((min) => ({
+      at: opensAt + min * 60_000,
+      variant: 'r10c',
+    })),
+  };
+  await expect(initializeProtectedTrial(db, next, [start])).rejects.toThrow(
+    'PILOT_COLLECTION_COUNT_MISMATCH',
+  );
+  await initializeProtectedTrial(db, { ...next, priorPilotCollections: 1 }, [
+    start,
+  ]);
+  expect(
+    await db
+      .prepare('SELECT count(*) AS n FROM r10c_campaign_slots')
+      .first('n'),
+  ).toBe(2);
+  expect(
+    await db
+      .prepare('SELECT count(*) AS n FROM r10c_supervisor_meter')
+      .first('n'),
+  ).toBe(0);
+});
+
+it('preserves isolated profiling tables and requires verified closure before rotation', async () => {
+  const measured = start + 60_000;
+  const prefix = `r10c_cpu_${measured}_`;
+  const inventory = [
+    'r10c_campaign_slots',
+    'r10c_supervisor_meter',
+    'r10br2_control',
+    'r10br2_slots',
+    'r10br4_arm',
+    'r10br4_result',
+    'r10br4_quarantine',
+    'r10br5_stage',
+  ];
+  await db.batch([
+    ...inventory.map((table) =>
+      db.prepare(`CREATE TABLE ${prefix}${table}(id INTEGER)`),
+    ),
+    db.prepare(`CREATE TABLE ${prefix}r10c_campaign_control (
+      id INTEGER, opens_at INTEGER, stopped INTEGER, stopped_at INTEGER, shutdown_verified_at INTEGER
+    )`),
+    db
+      .prepare(
+        `INSERT INTO ${prefix}r10c_campaign_control VALUES(1,?,1,?,NULL)`,
+      )
+      .bind(measured, measured),
+  ]);
+  await stopCampaign(db, time);
+  await db
+    .prepare('UPDATE r10c_campaign_control SET shutdown_verified_at=?')
+    .bind(start)
+    .run();
+  await expect(archiveStoppedTrial(db, start, [], [measured])).rejects.toThrow(
+    'DIAGNOSTIC_NOT_CLOSED',
+  );
+  await db
+    .prepare(`UPDATE ${prefix}r10c_campaign_control SET shutdown_verified_at=?`)
+    .bind(measured)
+    .run();
+  await archiveStoppedTrial(db, start, [], [measured]);
+  expect(
+    await db
+      .prepare(`SELECT stopped FROM ${prefix}r10c_campaign_control`)
+      .first('stopped'),
+  ).toBe(1);
+});
+
 it('persists terminal state, rejects all residual effects and ignores a stale enable', async () => {
   const { env, pending, fetch, deliver, serve } = await harness();
   await dispatch(env.TRIAL_QUEUE);
@@ -348,6 +441,142 @@ it('blocks subsequent wakes permanently when official prior evidence is delayed'
 
 const editorToken = 'a'.repeat(32);
 
+async function staged({ invalidControlAt = null, missing = false } = {}) {
+  const h = await harness();
+  const stagedSlots = [3, 18, 33].map((minute) => start + minute * 60_000);
+  const closeout = start + 39 * 60_000;
+  const expires = closeout + 180_000;
+  for (const [i, at] of [...stagedSlots.entries()].reverse()) {
+    await db
+      .prepare('UPDATE r10c_campaign_slots SET at=? WHERE ordinal=?')
+      .bind(at, i + 1)
+      .run();
+  }
+  await db.prepare(supervisorMeterSchema).run();
+  await db
+    .prepare('UPDATE r10c_campaign_control SET expires_at=?,closeout_at=?')
+    .bind(expires, closeout)
+    .run();
+  const ticks = supervisorTicks(stagedSlots, start, closeout, expires);
+  const cron = 'approved-campaign-expression';
+  const declared = Object.fromEntries(ticks.map(({ at }) => [at, cron]));
+  const readAccount = vi.fn(async () => usage(time));
+  const shutdown = vi.fn(async () => 'verified');
+  const query = vi.fn(async ({ query, params }) => {
+    const scheduled = Date.parse(params.start);
+    if (!query.includes('LIMIT 2'))
+      return { rows: 7, data: officialRows(scheduled) };
+    if (missing) return { rows: 0, data: [] };
+    return {
+      rows: 1,
+      data: [
+        {
+          ...officialRows(scheduled)[0],
+          cpuTimeUs: scheduled === invalidControlAt ? 10001 : 10000,
+        },
+      ],
+    };
+  });
+  const run = (at, eventDelay = 0, elapsed = eventDelay) => {
+    time = at + elapsed;
+    return superviseStagedTick(
+      { cron, scheduledTime: at + eventDelay },
+      declared,
+      ticks,
+      start,
+      {
+        db,
+        queue: h.env.TRIAL_QUEUE,
+        analytics: { query },
+        versions: { br6: scriptVersions, r10c: scriptVersions },
+        readAccount,
+        shutdown,
+      },
+      clock,
+    );
+  };
+  const finish = async () => {
+    for (const _ of [0, 2, 4, 6]) {
+      time += 1100;
+      await h.deliver(h.pending.shift());
+    }
+  };
+  return {
+    h,
+    run,
+    finish,
+    closeout,
+    expires,
+    stagedSlots,
+    readAccount,
+    shutdown,
+  };
+}
+
+it('paces metering, claims, settlement and physical shutdown in disjoint timed calls', async () => {
+  const s = await staged();
+  for (const slot of s.stagedSlots) {
+    expect(await s.run(slot - 180_000)).toBe('metered');
+    expect(await s.run(slot - 180_000)).toBe('ignored');
+    expect(await s.run(slot)).toBe('claimed');
+    expect(await s.run(slot)).toBe('ignored');
+    await s.finish();
+    expect(await s.run(slot + 180_000)).toBe('settled');
+  }
+  expect(s.shutdown).not.toHaveBeenCalled();
+  expect(await s.run(s.closeout)).toBe('verified');
+  expect(s.h.env.TRIAL_QUEUE.send).toHaveBeenCalledTimes(12);
+  expect(s.readAccount).toHaveBeenCalledTimes(3);
+});
+
+it('fails closed when the metering invocation exceeds the official CPU ceiling', async () => {
+  const s = await staged({ invalidControlAt: start });
+  expect(await s.run(start)).toBe('metered');
+  expect(await s.run(s.stagedSlots[0])).toBe('stopped');
+  expect(await stopped('r10br2_control')).toBe(1);
+  expect(s.h.pending).toHaveLength(0);
+  expect(s.shutdown).not.toHaveBeenCalled();
+  expect(await s.run(s.stagedSlots[0] + 180_000)).toBe('verified');
+});
+
+it('can physically close at the independent post-expiry wake if earlier cleanup was missed', async () => {
+  const s = await staged();
+  expect(await s.run(s.expires)).toBe('stopped');
+  expect(await stopped('r10br2_control')).toBe(1);
+  expect(s.shutdown).not.toHaveBeenCalled();
+  expect(await s.run(s.expires + 180_000)).toBe('verified');
+  expect(s.h.pending).toHaveLength(0);
+});
+
+it('requires a fresh snapshot tied to the expected account and generation', async () => {
+  const s = await staged();
+  expect(await s.run(start)).toBe('metered');
+  await db
+    .prepare('UPDATE r10c_supervisor_meter SET generation=generation+1')
+    .run();
+  expect(await s.run(s.stagedSlots[0])).toBe('stopped');
+  expect(s.h.pending).toHaveLength(0);
+});
+
+it('requires official CPU for the previous settlement even after D1 recorded success', async () => {
+  const s = await staged({ invalidControlAt: start + 360_000 });
+  expect(await s.run(start)).toBe('metered');
+  expect(await s.run(s.stagedSlots[0])).toBe('claimed');
+  await s.finish();
+  expect(await s.run(s.stagedSlots[0] + 180_000)).toBe('settled');
+  expect(await s.run(s.stagedSlots[1] - 180_000)).toBe('metered');
+  expect(await s.run(s.stagedSlots[1])).toBe('stopped');
+  expect(s.h.pending).toHaveLength(0);
+});
+
+it('never claims on a 120-second overrun or missing official metering evidence', async () => {
+  const s = await staged({ missing: true });
+  expect(await s.run(start)).toBe('metered');
+  expect(await s.run(s.stagedSlots[0], 120_001)).toBe('ignored');
+  expect(await s.run(s.stagedSlots[0], 120_000)).toBe('stopped');
+  expect(s.h.pending).toHaveLength(0);
+});
+
 function editorMock({ wide = false, fails = false } = {}) {
   let signedKey = true;
   return vi.fn(async (uri, options) => {
@@ -474,6 +703,59 @@ it('keeps shutdown writes scoped and bounds retries on a failing control API', a
   );
   expect(fails).toHaveBeenCalledTimes(failedCalls);
   expect(await stopped('r10br2_control')).toBe(1);
+});
+
+it('clears ingress and signing material before a separate Cron shutdown invocation', async () => {
+  const base = editorMock();
+  let scheduled = true;
+  const fetcher = vi.fn(async (url, options) => {
+    if (!new URL(url).pathname.endsWith('/astro-r10br2-trial/schedules'))
+      return base(url, options);
+    if (options.method === 'PUT') {
+      expect(options.body).toBe('[]');
+      scheduled = false;
+    }
+    return Response.json({
+      success: true,
+      result: { schedules: scheduled ? [{ cron: 'approved' }] : [] },
+    });
+  });
+  expect(await shutdownStagedTrial(db, editorToken, clock, fetcher)).toBe(
+    'ineligible',
+  );
+  await stopCampaign(db, time);
+  expect(await shutdownStagedTrial(db, editorToken, clock, fetcher)).toBe(
+    'prepared',
+  );
+  expect(fetcher.mock.calls.some(([url]) => url.endsWith('/schedules'))).toBe(
+    false,
+  );
+  expect(
+    fetcher.mock.calls.some(
+      ([url, opts]) =>
+        url.endsWith('/secrets/TRIAL_SIGNING_KEY') && opts.method === 'DELETE',
+    ),
+  ).toBe(true);
+  expect(
+    await db
+      .prepare('SELECT shutdown_verified_at FROM r10c_campaign_control')
+      .first('shutdown_verified_at'),
+  ).toBeNull();
+  time += 180_000;
+  expect(await shutdownStagedTrial(db, editorToken, clock, fetcher)).toBe(
+    'verified',
+  );
+  expect(scheduled).toBe(false);
+  expect(
+    await db
+      .prepare('SELECT shutdown_verified_at FROM r10c_campaign_control')
+      .first('shutdown_verified_at'),
+  ).toBe(time);
+  const closedCalls = fetcher.mock.calls.length;
+  expect(await shutdownStagedTrial(db, editorToken, clock, fetcher)).toBe(
+    'ineligible',
+  );
+  expect(fetcher.mock.calls).toHaveLength(closedCalls);
 });
 
 it('rejects a redirected control API response without releasing the stop', async () => {

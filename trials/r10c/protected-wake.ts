@@ -1,8 +1,8 @@
 import type { TrialQueueEnv } from '../../src/unattended/trial-queue-scheduler';
 import { type AccountReading, stopCampaign } from './campaign';
 import { shutdownStoppedTrial } from './control-plane';
-import { type InvocationVersions, settleFromAnalytics } from './invocations';
-import { dispatchProtectedSlot, sealClosedCampaign } from './protected-trial';
+import { dispatchProtectedSlot, sealClosedCampaign } from './dispatch';
+import { type InvocationVersions, settlePredecessor } from './invocations';
 import { trialMinuteMs, trialStartDelayMs } from './timing';
 
 type WakeInput = {
@@ -130,49 +130,4 @@ export async function wakeProtectedTrial(
     await stopCampaign(db, clock());
     return false;
   }
-}
-
-async function settlePredecessor(
-  ordinal: number,
-  db: D1Database,
-  analytics: WakeInput['analytics'],
-  versions: WakeInput['versions'],
-  clock: () => number,
-) {
-  // This result is written only by the signed quarantine stage on the trial DB.
-  const previous = await db
-    .prepare(`SELECT s.at,s.claimed_at,s.settled_at,s.build,s.variant,r.completed_at,r.result
-      FROM r10c_campaign_slots s LEFT JOIN r10br4_result r ON r.slot=s.at
-      WHERE s.ordinal=?`)
-    .bind(ordinal)
-    .first<{
-      at: number;
-      claimed_at: number | null;
-      settled_at: number | null;
-      build: string;
-      variant: 'r10c' | 'br6';
-      completed_at: number | null;
-      result: string | null;
-    }>();
-  if (!previous) return false;
-  if (previous.settled_at !== null) return true;
-  if (
-    previous.claimed_at === null ||
-    previous.completed_at === null ||
-    previous.result !== 'signed-quarantine'
-  )
-    return false;
-  return settleFromAnalytics(
-    db,
-    analytics,
-    clock(),
-    {
-      scheduledAt: previous.at,
-      startedAt: previous.claimed_at,
-      completedAt: previous.completed_at,
-      build: previous.build,
-      verifiedQuarantine: true,
-    },
-    versions[previous.variant],
-  );
 }

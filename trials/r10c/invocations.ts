@@ -102,6 +102,49 @@ const invocationQuery = `SELECT timestamp,scriptName,scriptVersion,invocationTyp
   ('astro-r10br2-trial','astro-r10br5-processor','astro-r10br2-fixture')
   ORDER BY timestamp LIMIT 8`;
 
+/** Attribute a separate control invocation to its reserved, disjoint UTC window. */
+export async function verifyControlInvocation(
+  analytics: Pick<AnalyticsSQLBinding, 'query'>,
+  version: string,
+  scheduledAt: number,
+  recordedAt: number,
+) {
+  if (
+    !metric(scheduledAt) ||
+    !metric(recordedAt) ||
+    recordedAt < scheduledAt ||
+    recordedAt - scheduledAt > trialStartDelayMs ||
+    !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(version)
+  )
+    return false;
+  const result = await analytics.query<Row>({
+    query: `SELECT timestamp,scriptName,scriptVersion,invocationType,status,
+      cpuTimeUs,startupCpuTimeUs,sampleInterval FROM events.workersInvocations
+      WHERE timestamp >= $start AND timestamp < $end
+      AND scriptName='astro-r10br2-trial' AND invocationType='cron'
+      ORDER BY timestamp LIMIT 2`,
+    params: {
+      start: new Date(scheduledAt).toISOString(),
+      end: new Date(scheduledAt + trialStartDelayMs + 1000).toISOString(),
+    },
+  });
+  const row = result?.data?.[0];
+  if (result?.rows !== 1 || result.data.length !== 1 || !row) return false;
+  const at = unixSecond(row.timestamp);
+  return (
+    at >= scheduledAt &&
+    at <= recordedAt &&
+    row.scriptName === 'astro-r10br2-trial' &&
+    row.scriptVersion === version &&
+    row.invocationType === 'cron' &&
+    row.status === 'success' &&
+    row.sampleInterval === 1 &&
+    metric(row.startupCpuTimeUs) &&
+    metric(row.cpuTimeUs) &&
+    row.cpuTimeUs <= 10_000
+  );
+}
+
 /** The caller supplies timestamps and build from the verified trial D1 receipt. */
 export async function settleFromAnalytics(
   db: D1Database,
@@ -157,4 +200,49 @@ export async function settleFromAnalytics(
     invocations,
     verifiedQuarantine,
   });
+}
+
+export async function settlePredecessor(
+  ordinal: number,
+  db: D1Database,
+  analytics: Pick<AnalyticsSQLBinding, 'query'>,
+  versions: Readonly<Record<'br6' | 'r10c', InvocationVersions>>,
+  clock: () => number,
+) {
+  // This result is written only by the signed quarantine stage on the trial DB.
+  const previous = await db
+    .prepare(`SELECT s.at,s.claimed_at,s.settled_at,s.build,s.variant,r.completed_at,r.result
+      FROM r10c_campaign_slots s LEFT JOIN r10br4_result r ON r.slot=s.at
+      WHERE s.ordinal=?`)
+    .bind(ordinal)
+    .first<{
+      at: number;
+      claimed_at: number | null;
+      settled_at: number | null;
+      build: string;
+      variant: 'r10c' | 'br6';
+      completed_at: number | null;
+      result: string | null;
+    }>();
+  if (!previous) return false;
+  if (previous.settled_at !== null) return true;
+  if (
+    previous.claimed_at === null ||
+    previous.completed_at === null ||
+    previous.result !== 'signed-quarantine'
+  )
+    return false;
+  return settleFromAnalytics(
+    db,
+    analytics,
+    clock(),
+    {
+      scheduledAt: previous.at,
+      startedAt: previous.claimed_at,
+      completedAt: previous.completed_at,
+      build: previous.build,
+      verifiedQuarantine: true,
+    },
+    versions[previous.variant],
+  );
 }
