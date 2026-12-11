@@ -10,6 +10,7 @@ import {
   supervisorMeterSchema,
 } from './campaign';
 import { openTrial, sendProtected } from './dispatch';
+import { installSchedule } from './staged-schedule';
 import { trialCollectionMs, trialStartDelayMs } from './timing';
 
 export { dispatchProtectedSlot, sealClosedCampaign } from './dispatch';
@@ -54,8 +55,11 @@ function requireTableInventory(
 
 function tablesForCampaign(inventory: readonly string[], prefix = '') {
   const baseline = trialTables.map((table) => prefix + table);
-  const meter = prefix + 'r10c_supervisor_meter';
-  return inventory.includes(meter) ? [...baseline, meter] : baseline;
+  return baseline.concat(
+    ['r10c_supervisor_meter', 'r10c_supervisor_ticks']
+      .map((t) => prefix + t)
+      .filter((t) => inventory.includes(t)),
+  );
 }
 
 /** Keep measured diagnostic data separate from the collection-attempt ledger. */
@@ -132,7 +136,9 @@ export async function archiveStoppedTrial(
  */
 export async function initializeProtectedTrial(
   db: D1Database,
-  manifest: CampaignManifest,
+  manifest: CampaignManifest & {
+    stagedCrons?: Readonly<Record<string, string>>;
+  },
   archivedOpensAt?: number | readonly number[],
   closedDiagnostics: readonly number[] = [],
 ) {
@@ -172,17 +178,43 @@ export async function initializeProtectedTrial(
     if (historicalCollections !== (manifest.priorPilotCollections ?? 0))
       throw Error('PILOT_COLLECTION_COUNT_MISMATCH');
   }
+  if (manifest.stagedCrons && manifest.closeoutAt === undefined)
+    throw Error('INVALID_SUPERVISOR_CLOSEOUT');
   await initializeCampaign(db, manifest);
+  if (manifest.stagedCrons && manifest.closeoutAt !== undefined)
+    await installSchedule(
+      db,
+      manifest.slots.map((s) => s.at),
+      manifest.opensAt,
+      manifest.closeoutAt,
+      manifest.expiresAt,
+      manifest.stagedCrons,
+    );
   await db.batch(
     [
       ...workersDevTrialSchemaFor(maxCampaignSlots),
       trialStageSchema,
-      ...(manifest.priorPilotCollections ? [supervisorMeterSchema] : []),
+      ...(manifest.priorPilotCollections || manifest.stagedCrons
+        ? [supervisorMeterSchema]
+        : []),
       `CREATE TABLE r10c_fixture_receipts (
         slot INTEGER NOT NULL REFERENCES r10c_campaign_slots(at),
         phase INTEGER NOT NULL CHECK(phase IN(1,3)), PRIMARY KEY(slot,phase)
       )`,
       'INSERT INTO r10br2_control VALUES(1,1)',
+      `CREATE TRIGGER r10c_arm_stage_${manifest.opensAt} AFTER INSERT ON r10br2_slots
+       BEGIN
+         SELECT CASE WHEN NOT EXISTS (
+           SELECT 1 FROM r10c_campaign_control c JOIN r10c_campaign_slots s ON s.at=NEW.scheduled_at
+           WHERE c.id=1 AND c.stopped=0 AND c.stopped_at IS NULL AND c.opens_at<=NEW.started_at
+             AND c.expires_at>NEW.started_at AND s.ordinal=NEW.ordinal AND s.claimed_at=NEW.started_at
+             AND s.settled_at IS NULL) THEN RAISE(ABORT,'unapproved trial stage') END;
+         UPDATE r10br2_control SET stopped=0 WHERE id=1;
+         INSERT INTO r10br4_arm(slot,armed_at,mode) VALUES(NEW.scheduled_at,NEW.scheduled_at,'https');
+         INSERT INTO r10br5_stage(slot,generation,armed_at,deadline)
+         SELECT NEW.scheduled_at,NEW.started_at,NEW.scheduled_at,MIN(NEW.started_at+${trialCollectionMs},expires_at)
+         FROM r10c_campaign_control WHERE id=1;
+       END`,
       `CREATE TRIGGER r10c_stop_stages_${manifest.opensAt} AFTER UPDATE ON r10c_campaign_control
       WHEN NEW.stopped=1 OR NEW.stopped_at IS NOT NULL
       BEGIN UPDATE r10br2_control SET stopped=1 WHERE id=1; END`,

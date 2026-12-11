@@ -182,7 +182,13 @@ export async function shutdownStagedTrial(
           state?.result?.enabled === false &&
           state.result.previews_enabled === false;
         const disableAddress = async () => {
-          if (disabled(await call<Address>(domain))) return true;
+          // The fixture is the one approved public endpoint. Reassert its desired state
+          // directly on shutdown, then verify both flags independently.
+          if (
+            name !== 'astro-r10br2-fixture' &&
+            disabled(await call<Address>(domain))
+          )
+            return true;
           const write = await call(
             domain,
             'POST',

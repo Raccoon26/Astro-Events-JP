@@ -67,15 +67,19 @@ async function countCrons(token: string, fetcher: typeof fetch) {
     fetcher,
   );
   requireValue(
-    Array.isArray(workers) &&
-      workers.length > 0 &&
-      workers.length <= 12 &&
-      workers.every(
-        ({ id }) => typeof id === 'string' && /^[a-zA-Z0-9_-]{1,64}$/.test(id),
-      ) &&
-      new Set(workers.map(({ id }) => id)).size === workers.length,
+    Array.isArray(workers) && workers.length > 0 && workers.length <= 12,
     'worker-list',
   );
+  const ids = new Set<string>();
+  for (const { id } of workers) {
+    requireValue(
+      typeof id === 'string' &&
+        /^[a-zA-Z0-9_-]{1,64}$/.test(id) &&
+        !ids.has(id),
+      'worker-list',
+    );
+    ids.add(id);
+  }
   const lists = await Promise.all(
     workers.map(({ id }) =>
       get<{ schedules: unknown[] }>(
@@ -230,21 +234,24 @@ export async function readTrialAccount(
     'subscription',
   );
   requireValue(
-    counter(usage?.events) &&
-      Array.isArray(usage?.breakdown) &&
-      usage.breakdown.every(
-        ({ bin, count, eventSize }) =>
-          bin?.slice(0, 10) === day &&
-          counter(count) &&
-          Number.isFinite(eventSize) &&
-          eventSize >= 0,
-      ) &&
-      usage.breakdown.reduce((sum, row) => sum + row.count, 0) === usage.events,
+    counter(usage?.events) && Array.isArray(usage?.breakdown),
     'observability',
   );
-  const bytes = Math.ceil(
-    usage.breakdown.reduce((sum, row) => sum + row.eventSize, 0),
-  );
+  let events = 0,
+    size = 0;
+  for (const { bin, count, eventSize } of usage.breakdown) {
+    requireValue(
+      bin?.slice(0, 10) === day &&
+        counter(count) &&
+        Number.isFinite(eventSize) &&
+        eventSize >= 0,
+      'observability',
+    );
+    events += count;
+    size += eventSize;
+  }
+  requireValue(events === usage.events, 'observability');
+  const bytes = Math.ceil(size);
   requireValue(
     [
       bytes,

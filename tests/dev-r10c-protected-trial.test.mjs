@@ -19,9 +19,10 @@ import {
   wakeProtectedTrial,
 } from '../trials/r10c/protected-wake';
 import {
-  superviseStagedTick,
+  installSchedule,
   supervisorTicks,
-} from '../trials/r10c/staged-supervisor';
+} from '../trials/r10c/staged-schedule';
+import { superviseStagedTick } from '../trials/r10c/staged-supervisor';
 import { resolveTrialTick } from '../trials/r10c/timing';
 
 const start = Date.parse('2026-12-11T00:00:00Z');
@@ -454,12 +455,18 @@ async function staged({ invalidControlAt = null, missing = false } = {}) {
   }
   await db.prepare(supervisorMeterSchema).run();
   await db
-    .prepare('UPDATE r10c_campaign_control SET expires_at=?,closeout_at=?')
+    .prepare(
+      'UPDATE r10c_campaign_control SET stopped=1,expires_at=?,closeout_at=?',
+    )
     .bind(expires, closeout)
     .run();
   const ticks = supervisorTicks(stagedSlots, start, closeout, expires);
   const cron = 'approved-campaign-expression';
   const declared = Object.fromEntries(ticks.map(({ at }) => [at, cron]));
+  await installSchedule(db, stagedSlots, start, closeout, expires, declared);
+  await db
+    .prepare('UPDATE r10c_campaign_control SET stopped=0 WHERE id=1')
+    .run();
   const readAccount = vi.fn(async () => usage(time));
   const shutdown = vi.fn(async () => 'verified');
   const query = vi.fn(async ({ query, params }) => {
@@ -481,8 +488,6 @@ async function staged({ invalidControlAt = null, missing = false } = {}) {
     time = at + elapsed;
     return superviseStagedTick(
       { cron, scheduledTime: at + eventDelay },
-      declared,
-      ticks,
       start,
       {
         db,
@@ -769,4 +774,73 @@ it('rejects a redirected control API response without releasing the stop', async
   expect(fetcher).toHaveBeenCalledTimes(1);
   expect(fetcher.mock.calls[0][1].redirect).toBe('manual');
   expect(await stopped('r10br2_control')).toBe(1);
+});
+
+it('seals the indexed schedule and rejects other cron expressions and generations', async () => {
+  const s = await staged();
+  for (const sql of [
+    "UPDATE r10c_supervisor_ticks SET phase='claim'",
+    'DELETE FROM r10c_supervisor_ticks',
+    "INSERT INTO r10c_supervisor_ticks VALUES(1,'bad','claim',1)",
+  ]) {
+    await expect(db.prepare(sql).run()).rejects.toThrow();
+  }
+  for (const [cron, generation] of [
+    ['wrong', start],
+    ['approved-campaign-expression', start - 60000],
+  ]) {
+    expect(
+      await superviseStagedTick(
+        { cron, scheduledTime: start },
+        generation,
+        { db },
+        () => start,
+      ),
+    ).toBe('ignored');
+  }
+  expect(s.readAccount).not.toHaveBeenCalled();
+});
+
+it('rolls back all legacy arming rows when the stage insert fails', async () => {
+  const h = await harness();
+  await db
+    .prepare(
+      "CREATE TRIGGER break_stage BEFORE INSERT ON r10br5_stage BEGIN SELECT RAISE(ABORT,'fixture'); END",
+    )
+    .run();
+  expect(await dispatch(h.env.TRIAL_QUEUE)).toBe(false);
+  expect(h.pending).toHaveLength(0);
+  expect(await stopped('r10c_campaign_control')).toBe(1);
+  for (const name of ['r10br2_slots', 'r10br4_arm', 'r10br5_stage']) {
+    expect(
+      await db.prepare('SELECT count(*) AS n FROM ' + name).first('n'),
+    ).toBe(0);
+  }
+  expect(
+    await db
+      .prepare('SELECT claimed_at FROM r10c_campaign_slots WHERE ordinal=1')
+      .first('claimed_at'),
+  ).toBe(start);
+});
+
+it('refuses to install or partially seal a timetable in an open generation', async () => {
+  const planned = [start + 180000];
+  const closeout = start + 540000,
+    expires = closeout + 180000;
+  const declared = Object.fromEntries(
+    supervisorTicks(planned, start, closeout, expires).map(({ at }) => [
+      at,
+      'approved',
+    ]),
+  );
+  await expect(
+    installSchedule(db, planned, start, closeout, expires, declared),
+  ).rejects.toThrow();
+  expect(
+    await db
+      .prepare(
+        "SELECT name FROM sqlite_schema WHERE name='r10c_supervisor_ticks'",
+      )
+      .first(),
+  ).toBeNull();
 });

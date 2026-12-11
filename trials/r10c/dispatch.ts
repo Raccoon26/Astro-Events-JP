@@ -61,10 +61,14 @@ export async function dispatchProtectedSlot(
   mode?: 'staged',
 ) {
   const now = clock();
-  if (await sealClosedCampaign(db, now)) return false;
+  // The staged supervisor has already checked this generation. The atomic UPDATE
+  // below still checks expiry and the stop latch after the official CPU lookup.
+  if (mode !== 'staged' && (await sealClosedCampaign(db, now))) return false;
   if (now < scheduledAt || now - scheduledAt > trialStartDelayMs) return false;
   const claim = await reserveCampaignSlot(db, scheduledAt, now, account, mode);
   if (!claim) {
+    if (mode === 'staged' && (await sealClosedCampaign(db, clock())))
+      return false;
     const missed = await db
       .prepare(`SELECT 1 FROM r10c_campaign_control c JOIN r10c_campaign_slots s ON s.at=?2
         WHERE c.id=1 AND ${openTrial} AND s.claimed_at IS NULL`)
@@ -77,31 +81,15 @@ export async function dispatchProtectedSlot(
     await stopCampaign(db, clock());
     return false;
   }
-  const permit = `SELECT s.ordinal FROM r10c_campaign_control c
-    JOIN r10c_campaign_slots s ON s.at=?2 AND s.claimed_at=?1
-    WHERE c.id=1 AND ${openTrial}`;
   try {
-    const [, , , stage] = await db.batch([
-      db
-        .prepare(
-          `UPDATE r10br2_control SET stopped=0 WHERE id=1 AND EXISTS(${permit})`,
-        )
-        .bind(now, scheduledAt),
-      db
-        .prepare(`INSERT INTO r10br2_slots(ordinal,scheduled_at,started_at)
-        SELECT ordinal,?2,?1 FROM (${permit})`)
-        .bind(now, scheduledAt),
-      db
-        .prepare(`INSERT INTO r10br4_arm(slot,armed_at,mode)
-        SELECT ?2,?2,'https' WHERE EXISTS(${permit})`)
-        .bind(now, scheduledAt),
-      db
-        .prepare(`INSERT INTO r10br5_stage(slot,generation,armed_at,deadline)
-        SELECT ?2,?1,?2,MIN(?1+?3,expires_at) FROM r10c_campaign_control
-        WHERE id=1 AND EXISTS(${permit})`)
-        .bind(now, scheduledAt, trialCollectionMs),
-    ]);
-    if (stage?.meta.changes !== 1) return false;
+    // The trial-only INSERT trigger arms the legacy rows in this same transaction.
+    const stage = await db
+      .prepare(`INSERT INTO r10br2_slots(ordinal,scheduled_at,started_at)
+      SELECT s.ordinal,s.at,s.claimed_at FROM r10c_campaign_control c JOIN r10c_campaign_slots s
+      ON s.at=?2 AND s.claimed_at=?1 WHERE c.id=1 AND ${openTrial}`)
+      .bind(now, scheduledAt)
+      .run();
+    if (stage.meta.changes < 1) return false;
     return await sendProtected(db, queue, clock, {
       slot: scheduledAt,
       generation: now,

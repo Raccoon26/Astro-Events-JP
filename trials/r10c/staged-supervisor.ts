@@ -1,27 +1,18 @@
 import planEvidence from '../../data/cloudflare-plan-evidence.json';
 import type { TrialQueueEnv } from '../../src/unattended/trial-queue-scheduler';
-import {
-  type AccountReading,
-  maxCampaignSlots,
-  stopCampaign,
-} from './campaign';
+import { type AccountReading, stopCampaign } from './campaign';
 import { dispatchProtectedSlot, sealClosedCampaign } from './dispatch';
 import {
   type InvocationVersions,
   settlePredecessor,
   verifyControlInvocation,
 } from './invocations';
-import { resolveTrialTick, trialMinuteMs, trialStartDelayMs } from './timing';
+import { trialMinuteMs, trialStartDelayMs } from './timing';
 
 const offset = 3 * trialMinuteMs;
 const dayMs = 24 * 60 * trialMinuteMs;
 const maxMeasurementMs = 12_000;
 
-type Tick = Readonly<{
-  at: number;
-  phase: 'meter' | 'claim' | 'settle' | 'stop';
-  slot: number;
-}>;
 type Input = {
   db: D1Database;
   queue: NonNullable<TrialQueueEnv['TRIAL_QUEUE']>;
@@ -30,59 +21,6 @@ type Input = {
   readAccount(): Promise<AccountReading>;
   shutdown(): Promise<'prepared' | 'verified' | 'unverified' | 'ineligible'>;
 };
-
-/** Start-to-start spacing ensures that official event windows remain disjoint. */
-export function supervisorTicks(
-  slots: readonly number[],
-  opensAt: number,
-  closeoutAt: number,
-  expiresAt: number,
-) {
-  if (
-    !slots.length ||
-    slots.length > maxCampaignSlots ||
-    !Number.isSafeInteger(opensAt) ||
-    opensAt <= 0 ||
-    opensAt % trialMinuteMs !== 0
-  )
-    throw Error('INVALID_SUPERVISOR_MANIFEST');
-  const ticks: Tick[] = [];
-  let earliest = opensAt;
-  for (const slot of slots) {
-    if (
-      !Number.isSafeInteger(slot) ||
-      slot % trialMinuteMs !== 0 ||
-      slot - offset < earliest ||
-      Math.floor((slot - offset) / dayMs) !==
-        Math.floor((slot + offset + trialStartDelayMs) / dayMs)
-    )
-      throw Error('INVALID_SUPERVISOR_SLOT');
-    ticks.push(
-      { at: slot - offset, phase: 'meter', slot },
-      { at: slot, phase: 'claim', slot },
-      { at: slot + offset, phase: 'settle', slot },
-    );
-    earliest = slot + 2 * offset;
-  }
-  if (
-    !Number.isSafeInteger(closeoutAt) ||
-    !Number.isSafeInteger(expiresAt) ||
-    closeoutAt % trialMinuteMs !== 0 ||
-    expiresAt % trialMinuteMs !== 0 ||
-    closeoutAt < earliest ||
-    expiresAt < closeoutAt + offset ||
-    Math.floor(closeoutAt / dayMs) !==
-      Math.floor((expiresAt + 2 * offset + trialStartDelayMs) / dayMs)
-  )
-    throw Error('INVALID_SUPERVISOR_CLOSEOUT');
-  ticks.push(
-    { at: closeoutAt, phase: 'stop', slot: 0 },
-    { at: expiresAt, phase: 'stop', slot: 0 },
-    { at: expiresAt + offset, phase: 'stop', slot: 0 },
-    { at: expiresAt + 2 * offset, phase: 'stop', slot: 0 },
-  );
-  return ticks;
-}
 
 const open =
   'stopped=0 AND stopped_at IS NULL AND opens_at=?1 AND expires_at>?2';
@@ -230,34 +168,42 @@ async function claim(
 /** Each tick runs in its own Scheduled invocation. No external effects after a terminal latch. */
 export async function superviseStagedTick(
   event: Pick<ScheduledController, 'cron' | 'scheduledTime'>,
-  declared: Readonly<Record<string, string>>,
-  ticks: readonly Tick[],
   generation: number,
   input: Input,
   clock = Date.now,
 ) {
-  const at = resolveTrialTick(event.cron, event.scheduledTime, declared);
   const now = clock();
-  const tick = ticks.find((entry) => entry.at === at);
+  const reported = event.scheduledTime;
   if (
-    !tick ||
-    at === null ||
-    event.scheduledTime > now ||
-    now - at > trialStartDelayMs
+    !event.cron ||
+    !Number.isSafeInteger(reported) ||
+    reported <= 0 ||
+    reported > now ||
+    now - reported > trialStartDelayMs ||
+    now < generation
   )
     return 'ignored';
-  const control = await input.db
-    .prepare(`SELECT opens_at,expires_at,stopped,stopped_at,closeout_at
-    FROM r10c_campaign_control WHERE id=1`)
-    .first<{
-      opens_at: number;
+  // At most three minute-aligned rows can fall in the inclusive arrival window.
+  // Count ambiguous matches before checking the current time, just as at preparation.
+  const { results } = await input.db
+    .prepare(`SELECT t.at,t.slot,t.phase,c.expires_at,c.stopped,c.stopped_at,c.closeout_at
+    FROM r10c_campaign_control c JOIN r10c_supervisor_ticks t
+    ON t.at BETWEEN ?1 AND ?2 AND t.cron=?3 WHERE c.id=1 AND c.opens_at=?4 LIMIT 2`)
+    .bind(reported - trialStartDelayMs, reported, event.cron, generation)
+    .all<{
+      at: number;
+      slot: number;
+      phase: 'claim' | 'meter' | 'settle' | 'stop';
       expires_at: number;
       stopped: number;
       stopped_at: number | null;
       closeout_at: number | null;
     }>();
-  if (!control || control.opens_at !== generation || now < generation)
+  const tick = results[0];
+  if (results.length !== 1 || !tick || now - tick.at > trialStartDelayMs)
     return 'ignored';
+  const at = tick.at;
+  const control = tick;
   if (control.stopped_at !== null) return input.shutdown();
   if (control.stopped !== 0) return 'ignored';
   if (now >= control.expires_at || tick.phase === 'stop') {
