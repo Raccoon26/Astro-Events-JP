@@ -6,6 +6,7 @@ import {
   stopCampaign,
   supervisorMeterSchema,
 } from '../trials/r10c/campaign';
+import { prepareCloseoutProbe } from '../trials/r10c/closeout-probe';
 import {
   shutdownStagedTrial,
   shutdownStoppedTrial,
@@ -927,6 +928,70 @@ it('keeps the durable stop when clearing the Cron succeeds but readback still sh
       .prepare('SELECT stopped,shutdown_verified_at FROM r10c_campaign_control')
       .first(),
   ).toEqual({ stopped: 1, shutdown_verified_at: null });
+});
+
+it('closes a Cron-only probe without archiving or changing the previous campaign', async () => {
+  const minute = 60_000;
+  time += 60 * minute;
+  const opensAt = time + 20 * minute;
+  await expect(prepareCloseoutProbe(db, opensAt, time)).rejects.toThrow();
+  await stopCampaign(db, time);
+  await db.prepare('UPDATE r10br2_control SET stopped=1').run();
+  await db
+    .prepare('UPDATE r10c_campaign_control SET shutdown_verified_at=?')
+    .bind(time)
+    .run();
+  const oldControl = await db
+    .prepare('SELECT * FROM r10c_campaign_control')
+    .first();
+  const plan = await prepareCloseoutProbe(db, opensAt, time);
+  await expect(prepareCloseoutProbe(db, opensAt, time)).rejects.toThrow();
+  await expect(archiveStoppedTrial(db, start)).rejects.toThrow(
+    'DIAGNOSTIC_NOT_CLOSED',
+  );
+
+  const fetcher = editorMock();
+  const denied = vi.fn(() => {
+    throw Error('Unexpected collection effect');
+  });
+  const wake = (at, cron = plan.cron) => {
+    time = at;
+    return superviseStagedTick(
+      { cron, scheduledTime: at },
+      opensAt,
+      {
+        db,
+        queue: { send: denied },
+        analytics: { query: denied },
+        versions: { br6: scriptVersions, r10c: scriptVersions },
+        readAccount: denied,
+        closeoutProbe: true,
+        shutdown: () =>
+          shutdownStagedTrial(db, editorToken, clock, fetcher, true),
+      },
+      clock,
+    );
+  };
+  expect(await wake(plan.ticks[0], 'other-cron')).toBe('ignored');
+  expect(await wake(plan.ticks[0])).toBe('prepared');
+  expect(await wake(plan.ticks[1])).toBe('verified');
+  const closeCalls = fetcher.mock.calls.length;
+  expect(await wake(plan.ticks[2])).toBe('ineligible');
+  expect(await wake(plan.ticks[3] + 120_001)).toBe('ignored');
+  expect(fetcher.mock.calls).toHaveLength(closeCalls);
+  expect(denied).not.toHaveBeenCalled();
+  expect(
+    await db.prepare('SELECT * FROM r10c_campaign_control').first(),
+  ).toEqual(oldControl);
+  expect(
+    await db
+      .prepare(
+        'SELECT count(*) AS count FROM r10c_campaign_slots WHERE claimed_at IS NOT NULL',
+      )
+      .first('count'),
+  ).toBe(0);
+  await archiveStoppedTrial(db, start);
+  expect(await stopped('r10c_closeout_probe_control')).toBe(1);
 });
 
 it('rejects a redirected control API response without releasing the stop', async () => {

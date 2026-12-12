@@ -15,6 +15,7 @@ type Input = {
   versions: Readonly<Record<'br6' | 'r10c', InvocationVersions>>;
   readAccount(): Promise<AccountReading>;
   shutdown(): Promise<'prepared' | 'verified' | 'unverified' | 'ineligible'>;
+  closeoutProbe?: boolean;
 };
 
 const open =
@@ -183,9 +184,15 @@ export async function superviseStagedTick(
     return 'ignored';
   // At most three minute-aligned rows can fall in the inclusive arrival window.
   // Count ambiguous matches before checking the current time, just as at preparation.
+  const controlTable = input.closeoutProbe
+    ? 'r10c_closeout_probe_control'
+    : 'r10c_campaign_control';
+  const tickTable = input.closeoutProbe
+    ? 'r10c_closeout_probe_ticks'
+    : 'r10c_supervisor_ticks';
   const { results } = await input.db
     .prepare(`SELECT t.at,t.slot,t.phase,c.expires_at,c.stopped,c.stopped_at,c.closeout_at
-    FROM r10c_campaign_control c JOIN r10c_supervisor_ticks t
+    FROM ${controlTable} c JOIN ${tickTable} t
     ON t.at BETWEEN ?1 AND ?2 AND t.cron=?3 WHERE c.id=1 AND c.opens_at=?4 LIMIT 2`)
     .bind(reported - trialStartDelayMs, reported, event.cron, generation)
     .all<{
@@ -202,6 +209,15 @@ export async function superviseStagedTick(
     return 'ignored';
   const at = tick.at;
   const control = tick;
+  if (
+    input.closeoutProbe &&
+    (tick.phase !== 'stop' ||
+      tick.slot !== 0 ||
+      control.stopped !== 1 ||
+      control.stopped_at === null ||
+      now >= control.expires_at)
+  )
+    return 'ignored';
   if (control.stopped_at !== null) return input.shutdown();
   if (control.stopped !== 0) return 'ignored';
   if (now >= control.expires_at || tick.phase === 'stop') {

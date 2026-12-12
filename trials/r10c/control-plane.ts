@@ -145,14 +145,18 @@ export async function shutdownStagedTrial(
   token: string,
   clock = Date.now,
   fetcher = fetch,
+  closeoutProbe = false,
 ): Promise<StageShutdown> {
   if (!/^[A-Za-z0-9_-]{20,200}$/.test(token)) return 'ineligible';
   const now = clock();
   if (!Number.isSafeInteger(now) || now < 0) return 'ineligible';
   const call = <T>(path: string, method?: RequestMethod, body?: string) =>
     editorCall<T>(fetcher, token, path, method, body);
+  const control = closeoutProbe
+    ? 'r10c_closeout_probe_control'
+    : 'r10c_campaign_control';
   const reservation = await db
-    .prepare(`UPDATE r10c_campaign_control
+    .prepare(`UPDATE ${control}
     SET shutdown_prepare_attempts=shutdown_prepare_attempts+CASE WHEN shutdown_prepared_at IS NULL THEN 1 ELSE 0 END,
         shutdown_attempts=shutdown_attempts+CASE WHEN shutdown_prepared_at IS NOT NULL THEN 1 ELSE 0 END
     WHERE id=1 AND stopped=1 AND stopped_at IS NOT NULL AND stopped_at<=?
@@ -222,7 +226,7 @@ export async function shutdownStagedTrial(
     );
     if (confirmed.some((ok) => !ok)) return 'unverified';
     await db
-      .prepare(`UPDATE r10c_campaign_control SET shutdown_prepared_at=?
+      .prepare(`UPDATE ${control} SET shutdown_prepared_at=?
       WHERE id=1 AND stopped=1 AND stopped_at IS NOT NULL AND shutdown_prepared_at IS NULL`)
       .bind(clock())
       .run();
@@ -252,7 +256,7 @@ export async function shutdownStagedTrial(
   );
   if (schedulesOff.some((ok) => !ok)) return 'unverified';
   await db
-    .prepare(`UPDATE r10c_campaign_control SET shutdown_verified_at=?
+    .prepare(`UPDATE ${control} SET shutdown_verified_at=?
     WHERE id=1 AND stopped=1 AND stopped_at IS NOT NULL
       AND shutdown_prepared_at IS NOT NULL AND shutdown_verified_at IS NULL`)
     .bind(clock())

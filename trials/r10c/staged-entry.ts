@@ -19,6 +19,7 @@ type StagedEnv = {
   R10C_READ: string;
   R10C_OBS: string;
   R10C_EDITOR: string;
+  R10C_CLOSEOUT_PROBE?: '1';
 };
 
 export default {
@@ -30,6 +31,12 @@ export default {
     if (env.R10C_STAGE_SCOPE.length > 512)
       throw Error('INVALID_SUPERVISOR_SCOPE');
     const scope: Scope = JSON.parse(env.R10C_STAGE_SCOPE);
+    const closeoutProbe = env.R10C_CLOSEOUT_PROBE === '1';
+    if (
+      closeoutProbe &&
+      (env.TRIAL_QUEUE || env.ANALYTICS_SQL || env.R10C_READ || env.R10C_OBS)
+    )
+      throw Error('CLOSEOUT_PROBE_BINDINGS_NOT_ISOLATED');
     const versions = {
       'astro-r10br2-trial': env.CF_VERSION_METADATA.id,
       'astro-r10br5-processor': scope.processorVersion,
@@ -40,13 +47,20 @@ export default {
       queue: env.TRIAL_QUEUE,
       analytics: env.ANALYTICS_SQL,
       versions: { br6: versions, r10c: versions },
+      closeoutProbe,
       readAccount: async () => {
         const { readTrialAccount } = await import('./account-meter');
         return readTrialAccount(scope, env);
       },
       shutdown: async () => {
         const { shutdownStagedTrial } = await import('./control-plane');
-        return shutdownStagedTrial(env.TRIAL_DB, env.R10C_EDITOR);
+        return shutdownStagedTrial(
+          env.TRIAL_DB,
+          env.R10C_EDITOR,
+          Date.now,
+          fetch,
+          closeoutProbe,
+        );
       },
     });
     console.log(JSON.stringify({ tag: 'r10c-staged-supervisor', result }));
