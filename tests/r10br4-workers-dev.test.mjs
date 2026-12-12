@@ -574,3 +574,50 @@ it('keeps capture and XML code behind deferred modules in the Queue deployment b
     expect(Object.keys(metafile.inputs)).toContain(file);
   }
 });
+
+it('defers capture and XML in the protected R10C Queue entrypoint', async () => {
+  const { metafile } = await build({
+    stdin: {
+      contents: `
+        import { protectedTrialConsumer } from './trials/r10c/protected-trial.ts';
+        import { trialDnsResolver } from './src/unattended/trial-transport.ts';
+        export default { queue: protectedTrialConsumer({resolve:trialDnsResolver(),fetch:(r)=>fetch(r)}) };
+      `,
+      resolveDir: process.cwd(),
+    },
+    outdir: 'dist/test-protected-queue',
+    bundle: true,
+    format: 'esm',
+    platform: 'browser',
+    splitting: true,
+    minify: true,
+    metafile: true,
+    write: false,
+  });
+  const modules = metafile.outputs;
+  const bootstrap = Object.keys(modules).find((path) =>
+    path.endsWith('/stdin.js'),
+  );
+  expect(bootstrap).toBeDefined();
+  const startup = new Set([bootstrap]);
+  for (const path of startup) {
+    for (const edge of modules[path].imports) {
+      if (edge.kind !== 'dynamic-import' && !edge.external)
+        startup.add(edge.path);
+    }
+  }
+  const sources = [...startup].flatMap((path) =>
+    Object.keys(modules[path].inputs),
+  );
+  expect(sources).toContain('src/unattended/trial-transport.ts');
+  for (const file of [
+    'src/unattended/workers-dev-trial.ts',
+    'src/unattended/trial-capture.ts',
+    'src/unattended/trial-quarantine.ts',
+    'src/collection/xml.ts',
+    'node_modules/saxes/saxes.js',
+  ]) {
+    expect(sources).not.toContain(file);
+  }
+  expect(Object.keys(metafile.inputs)).toContain('src/collection/xml.ts');
+});

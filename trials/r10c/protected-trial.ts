@@ -1,8 +1,8 @@
 import fixture, { trialRssPath } from '../../src/unattended/trial-endpoint';
 import { trialQueueConsumer } from '../../src/unattended/trial-queue';
 import { trialStageSchema } from '../../src/unattended/trial-queue-scheduler';
+import { workersDevTrialSchemaFor } from '../../src/unattended/trial-schema';
 import type { TrialIo } from '../../src/unattended/trial-transport';
-import { workersDevTrialSchemaFor } from '../../src/unattended/workers-dev-trial';
 import {
   type CampaignManifest,
   initializeCampaign,

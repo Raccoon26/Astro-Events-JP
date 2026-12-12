@@ -15,16 +15,16 @@ import {
 import type { TrialEnv } from './workers-dev-trial';
 
 type Stage = {
-  armed_at: number;
+  armed_at?: number;
   deadline: number;
-  rrset: string | null;
+  rrset?: string | null;
   v4: number;
   v6: number;
-  robots_at: number | null;
-  fetched_at: number | null;
-  raw_type: string | null;
-  raw_text: string | null;
-  wire: string | null;
+  robots_at?: number | null;
+  fetched_at?: number | null;
+  raw_type?: string | null;
+  raw_text?: string | null;
+  wire?: string | null;
 };
 
 const authorized = `EXISTS (
@@ -106,11 +106,16 @@ async function processStage(
   const { slot, generation, phase } = work;
   const claimed = phase + 1;
   const guard = () => [slot, generation, claimed, now()] as const;
+  // Before robots, no prior response, DNS snapshot or signature is needed.
+  const projection =
+    phase === 0
+      ? 'deadline,v4,v6'
+      : 'armed_at,deadline,rrset,robots_at,v4,v6,fetched_at,raw_type,raw_text,wire';
   const step = await db
     .prepare(`UPDATE r10br5_stage AS p SET phase=?
     WHERE p.slot=? AND p.generation=? AND p.phase=? AND p.deadline>?
       AND ${authorized}
-    RETURNING armed_at,deadline,rrset,robots_at,v4,v6,fetched_at,raw_type,raw_text,wire`)
+    RETURNING ${projection}`)
     .bind(claimed, slot, generation, phase, now())
     .first<Stage>();
   if (!step) return;
@@ -146,7 +151,7 @@ async function processStage(
         db
           .prepare(`INSERT OR IGNORE INTO r10br4_quarantine
         SELECT ?,?,? WHERE EXISTS (${active})`)
-          .bind(id, step.wire, parsedItems, ...predicates),
+          .bind(id, step.wire ?? null, parsedItems, ...predicates),
       );
     }
     writes.push(
@@ -165,7 +170,7 @@ async function processStage(
   try {
     if (phase === 0 || phase === 2) {
       if (phase === 2) {
-        if (!step.rrset || step.robots_at === null)
+        if (!step.rrset || step.robots_at == null)
           throw new CollectionError('policy-changed');
         const gap = step.robots_at + 1000 - now();
         if (gap > 0) await new Promise((resolve) => setTimeout(resolve, gap));
@@ -219,7 +224,12 @@ async function processStage(
         );
       }
     } else if (phase === 4) {
-      if (step.fetched_at === null || !step.raw_type || !step.raw_text)
+      if (
+        step.armed_at == null ||
+        step.fetched_at == null ||
+        !step.raw_type ||
+        !step.raw_text
+      )
         throw new CollectionError('policy-changed');
       const { importTrialKey, sealTrialCapture } = await import(
         './trial-capture'
@@ -241,7 +251,8 @@ async function processStage(
           .bind(wire, slot, ...guard()),
       );
     } else {
-      if (!step.wire) throw new CollectionError('policy-changed');
+      if (!step.wire || step.armed_at == null)
+        throw new CollectionError('policy-changed');
       const [{ importTrialKey }, { verifyTrialCapture }] = await Promise.all([
         import('./trial-capture'),
         import('./trial-quarantine'),

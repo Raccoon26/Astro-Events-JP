@@ -2,17 +2,16 @@ import { CollectionError } from '../collection/types';
 import { importTrialKey, sealTrialCapture } from './trial-capture';
 import { trialRssPath } from './trial-endpoint';
 import { verifyTrialCapture } from './trial-quarantine';
+import { workersDevTrialSchemaFor } from './trial-schema';
 import {
   acquireTrialResponse,
   type TrialIo,
   trialFailure,
   verifyTrialRobots,
 } from './trial-transport';
-import {
-  createTrialWorker,
-  type TrialRun,
-  trialSchemaFor,
-} from './trial-worker';
+import { createTrialWorker, type TrialRun } from './trial-worker';
+
+export { workersDevTrialSchemaFor } from './trial-schema';
 
 export {
   approvedRrsets,
@@ -23,16 +22,6 @@ export {
 
 const dayMs = 86_400_000;
 const maxArmAgeMs = 30 * 60_000;
-
-const captureSchema = [
-  "CREATE TABLE r10br4_arm (slot INTEGER PRIMARY KEY REFERENCES r10br2_slots(scheduled_at), armed_at INTEGER NOT NULL, mode TEXT NOT NULL CHECK(mode IN ('https','pc-off')))",
-  'CREATE TABLE r10br4_result (slot INTEGER PRIMARY KEY REFERENCES r10br2_slots(scheduled_at), result TEXT NOT NULL, completed_at INTEGER NOT NULL, v4 INTEGER, v6 INTEGER, capture_id TEXT)',
-  'CREATE TABLE r10br4_quarantine (capture_id TEXT PRIMARY KEY, signed_body TEXT NOT NULL, parsed_items INTEGER NOT NULL)',
-] as const;
-
-export function workersDevTrialSchemaFor(slotLimit?: number) {
-  return [...trialSchemaFor(true, slotLimit), ...captureSchema];
-}
 
 export const workersDevTrialSchema = workersDevTrialSchemaFor();
 

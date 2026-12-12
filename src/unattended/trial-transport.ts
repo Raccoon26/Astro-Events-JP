@@ -7,6 +7,9 @@ import { trialRobots, trialRssPath } from './trial-endpoint';
 export const trialHostname = 'astro-r10br2-fixture.33raccoon33.workers.dev';
 const origin = 'https://' + trialHostname;
 const feedUrl = origin + trialRssPath;
+const dnsQuery = 'https://cloudflare-dns.com/dns-query?name=' + trialHostname;
+const dnsUrls = { 1: dnsQuery + '&type=1', 28: dnsQuery + '&type=28' };
+const dnsOwner = trialHostname + '.';
 const maxBytes = 256 * 1024;
 const dnsJsonType =
   /^application\/dns-json(?:\s*;\s*charset\s*=\s*(?:"utf-?8"|utf-?8))?\s*$/;
@@ -94,7 +97,7 @@ function dnsAddresses(payload: unknown, type: 1 | 28): string[] {
     record !== null &&
     typeof record === 'object' &&
     'name' in record &&
-    (record.name === trialHostname || record.name === trialHostname + '.') &&
+    (record.name === trialHostname || record.name === dnsOwner) &&
     'type' in record &&
     record.type === type;
   if (
@@ -133,12 +136,7 @@ export function trialDnsResolver(
     // DoH JSON is UTF-8. Reuse one synchronous decoder for both records.
     const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: false });
     const resolve = async (type: 1 | 28) => {
-      const url = new URL(
-        'https://cloudflare-dns.com/dns-query?name=' +
-          trialHostname +
-          '&type=' +
-          type,
-      );
+      const url = new URL(dnsUrls[type]);
       const response = await fetcher(url, {
         method: 'GET',
         redirect: 'manual',
