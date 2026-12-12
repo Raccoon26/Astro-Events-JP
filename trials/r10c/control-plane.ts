@@ -233,9 +233,14 @@ export async function shutdownStagedTrial(
     workers.map(async (name) => {
       const path = `/${name}/schedules`;
       type Schedules = { schedules?: unknown[] };
-      const current = await call<Schedules>(path);
-      if (!Array.isArray(current?.result?.schedules)) return false;
-      if (current.result.schedules.length === 0) return true;
+      // Only the dedicated scheduler is armed. Reassert the empty set on that
+      // script after the durable stop, then require an independent readback.
+      // Avoid writes on the two normally unscheduled scripts.
+      if (name !== 'astro-r10br2-trial') {
+        const current = await call<Schedules>(path);
+        if (!Array.isArray(current?.result?.schedules)) return false;
+        if (current.result.schedules.length === 0) return true;
+      }
       const write = await call(path, 'PUT', '[]');
       if (!write) return false;
       const final = await call<Schedules>(path);

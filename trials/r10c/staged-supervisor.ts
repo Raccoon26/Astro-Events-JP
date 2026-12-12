@@ -1,12 +1,7 @@
 import planEvidence from '../../data/cloudflare-plan-evidence.json';
 import type { TrialQueueEnv } from '../../src/unattended/trial-queue-scheduler';
 import { type AccountReading, stopCampaign } from './campaign';
-import { dispatchProtectedSlot, sealClosedCampaign } from './dispatch';
-import {
-  type InvocationVersions,
-  settlePredecessor,
-  verifyControlInvocation,
-} from './invocations';
+import type { InvocationVersions } from './invocations';
 import { trialMinuteMs, trialStartDelayMs } from './timing';
 
 const offset = 3 * trialMinuteMs;
@@ -132,6 +127,8 @@ async function claim(
   )
     throw Error('METER_STALE');
   const version = versions.r10c['astro-r10br2-trial'];
+  // A terminal wake never needs the collection or analytics modules.
+  const { verifyControlInvocation } = await import('./invocations');
   const [meterOk, predecessorOk] = await Promise.all([
     verifyControlInvocation(
       analytics,
@@ -149,6 +146,7 @@ async function claim(
           receipt.previous_settled,
         )),
   ]);
+  const { dispatchProtectedSlot } = await import('./dispatch');
   if (
     !meterOk ||
     !predecessorOk ||
@@ -231,6 +229,8 @@ export async function superviseStagedTick(
       .bind(generation, now, tick.slot)
       .first<{ ordinal: number }>();
     if (!current) return 'ignored';
+    const { settlePredecessor } = await import('./invocations');
+    const { sealClosedCampaign } = await import('./dispatch');
     if (
       !(await settlePredecessor(
         current.ordinal,

@@ -879,6 +879,15 @@ it('clears ingress and signing material before a separate Cron shutdown invocati
     'verified',
   );
   expect(scheduled).toBe(false);
+  const schedules = fetcher.mock.calls.filter(([url]) =>
+    url.endsWith('/schedules'),
+  );
+  expect(schedules).toHaveLength(4);
+  expect(
+    schedules
+      .filter(([url]) => url.endsWith('/astro-r10br2-trial/schedules'))
+      .map(([, options]) => options.method),
+  ).toEqual(['PUT', 'GET']);
   expect(
     await db
       .prepare('SELECT shutdown_verified_at FROM r10c_campaign_control')
@@ -889,6 +898,35 @@ it('clears ingress and signing material before a separate Cron shutdown invocati
     'ineligible',
   );
   expect(fetcher.mock.calls).toHaveLength(closedCalls);
+});
+
+it('keeps the durable stop when clearing the Cron succeeds but readback still shows a schedule', async () => {
+  await stopCampaign(db, time);
+  const base = editorMock();
+  const stale = (url, options) => {
+    if (
+      url.endsWith('/astro-r10br2-trial/schedules') &&
+      options.method === 'GET'
+    )
+      return Promise.resolve(
+        Response.json({
+          success: true,
+          result: { schedules: [{ cron: 'pending' }] },
+        }),
+      );
+    return base(url, options);
+  };
+  expect(await shutdownStagedTrial(db, editorToken, clock, stale)).toBe(
+    'prepared',
+  );
+  expect(await shutdownStagedTrial(db, editorToken, clock, stale)).toBe(
+    'unverified',
+  );
+  expect(
+    await db
+      .prepare('SELECT stopped,shutdown_verified_at FROM r10c_campaign_control')
+      .first(),
+  ).toEqual({ stopped: 1, shutdown_verified_at: null });
 });
 
 it('rejects a redirected control API response without releasing the stop', async () => {
