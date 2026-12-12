@@ -1,5 +1,7 @@
 # DEV-R10C Queue 성능과 staging 준비
 
+2026-12-12 09:49~10:14 JST의 PC 종료 구간에 Cloudflare가 실제 합성 수집·서명·D1 검역을 11.534초에 마쳤고 시험을 자동 종료했다. 첫 robots·DNS Queue CPU 10.249ms로 정산은 거부됐다. 시험 Queue 연결 제거와 자원 비활성화를 확인했다. Pilot 누적 4/10회, 잔여 6회, 연속 성공 0/3회, 성공한 PC 종료 Pilot 0회, 안정성 0/30회다. PR #53은 Draft이며 추가 시험은 CPU 개선 전까지 보류한다. [첫 호출 최적화와 PC 종료 증거](docs/dev-r10c/robots-queue-cpu.md)
+
 2026-12-12 04:26 JST 합성 Pilot은 서명·검역까지 21.091초에 도달했다. 첫 robots·DNS Queue 공식 CPU가 10.099ms여서 정산을 거부하고 D1 영속 정지와 자동 종료를 확인했다. 누적 Pilot 3/10회, 연속 성공 0/3회, PC 완전 종료 0회, 안정성 0/30회다. PR #53은 Draft이며 DEV-R10D 착수는 대기 중이다. [개인용 기준 및 호출별 CPU](docs/dev-r10c/personal-operation-acceptance.md)
 
 2026-12-12 JST 사용자 승인으로 개인용 초기 운영은 누적 Pilot 최대 10회, 동일 후보 연속 3회 성공과 PC 완전 종료 1회, 후속 30회 중 29회 이상 성공을 적용한다. 기존 합성 수집 2회·성공 정산 0회와 연구 목표를 보존한다. [개인용 운영 검증 기준](docs/dev-r10c/personal-operation-acceptance.md)
