@@ -10,7 +10,9 @@ type Phase = 0 | 2 | 4 | 6;
 export type TrialQueueWork = { slot: number; generation: number; phase: Phase };
 export type TrialQueueEnv = {
   TRIAL_DB?: D1Database;
-  TRIAL_QUEUE?: Queue<TrialQueueWork>;
+  TRIAL_QUEUE?: {
+    send(message: TrialQueueWork, options?: QueueSendOptions): Promise<unknown>;
+  };
 };
 export function trialQueueScheduler(
   now = Date.now,
