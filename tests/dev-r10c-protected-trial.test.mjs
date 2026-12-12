@@ -158,6 +158,66 @@ it('runs all four messages and serves each fixture path once after the last elig
   ).toBe(2);
 });
 
+it('checks the phase after each write and reaches RSS with three processor D1 round trips', async () => {
+  const { env, pending, deliver } = await harness();
+  await dispatch(env.TRIAL_QUEUE);
+  const batches = vi.fn((statements) => db.batch(statements));
+  const prepared = vi.fn((sql) => db.prepare(sql));
+  env.TRIAL_DB = { batch: batches, prepare: prepared };
+  await deliver(pending.shift());
+  expect(pending.map((message) => message.phase)).toEqual([2]);
+  expect(batches.mock.calls.map(([statements]) => statements.length)).toEqual([
+    2, 2,
+  ]);
+  // Five processor statements plus the fixture receipt in its own invocation.
+  expect(prepared).toHaveBeenCalledTimes(6);
+});
+
+it.each([1, 2])(
+  'suppresses external effects when a stop fires inside phase %i',
+  async (phase) => {
+    const resolve = vi.fn(async () => ({ a: ['1.1.1.1'], aaaa: [] }));
+    const { env, pending, deliver, fetch } = await harness(resolve);
+    await dispatch(env.TRIAL_QUEUE);
+    await db
+      .prepare(`CREATE TRIGGER halt_on_transition AFTER UPDATE ON r10br5_stage
+    WHEN NEW.phase=${phase} BEGIN UPDATE r10c_campaign_control SET stopped=1, stopped_at=1; END`)
+      .run();
+    await deliver(pending.shift());
+    expect(resolve).toHaveBeenCalledTimes(phase - 1);
+    expect(fetch).toHaveBeenCalledTimes(phase - 1);
+    expect(pending).toHaveLength(0);
+    expect(await stopped('r10br2_control')).toBe(1);
+  },
+);
+
+it('requires both the policy receipt and the exact approved robots response before RSS', async () => {
+  const { env, pending, deliver, fetch } = await harness();
+  await dispatch(env.TRIAL_QUEUE);
+  const message = pending.shift();
+  const response = await import('../src/unattended/trial-endpoint');
+  fetch.mockResolvedValueOnce(new Response(response.trialRobots));
+  await deliver(message);
+  expect(pending).toHaveLength(0);
+  expect(
+    await db.prepare('SELECT phase FROM r10br5_stage').first('phase'),
+  ).toBe(1);
+});
+
+it('rejects altered robots even with an authentic fixture receipt', async () => {
+  const { env, pending, deliver, fetch, serve } = await harness();
+  await dispatch(env.TRIAL_QUEUE);
+  fetch.mockImplementationOnce(async (request) => {
+    expect((await serve(request, env)).status).toBe(200);
+    return new Response('User-agent: *\nAllow: /');
+  });
+  await deliver(pending.shift());
+  expect(pending).toHaveLength(0);
+  expect(
+    await db.prepare('SELECT result FROM r10br4_result').first('result'),
+  ).toBe('robots-denied');
+});
+
 it('blocks the first DNS and HTTPS effects after 30 seconds from a delayed claim', async () => {
   const resolve = vi.fn(async () => ({ a: ['1.1.1.1'], aaaa: [] }));
   const { env, pending, fetch, deliver } = await harness(resolve);

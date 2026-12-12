@@ -1,8 +1,17 @@
-import fixture, { trialRssPath } from '../../src/unattended/trial-endpoint';
+import fixture, {
+  trialRobots,
+  trialRssPath,
+} from '../../src/unattended/trial-endpoint';
 import { trialQueueConsumer } from '../../src/unattended/trial-queue';
-import { trialStageSchema } from '../../src/unattended/trial-queue-scheduler';
+import {
+  type TrialQueueWork,
+  trialStageSchema,
+} from '../../src/unattended/trial-queue-scheduler';
 import { workersDevTrialSchemaFor } from '../../src/unattended/trial-schema';
-import type { TrialIo } from '../../src/unattended/trial-transport';
+import {
+  type TrialIo,
+  verifyTrialRobots,
+} from '../../src/unattended/trial-transport';
 import {
   type CampaignManifest,
   initializeCampaign,
@@ -10,7 +19,7 @@ import {
   personalPilotLimit,
   supervisorMeterSchema,
 } from './campaign';
-import { openTrial, sendProtected } from './dispatch';
+import { openTrial } from './dispatch';
 import { installSchedule } from './staged-schedule';
 import { trialCollectionMs, trialStartDelayMs } from './timing';
 
@@ -147,6 +156,8 @@ export async function initializeProtectedTrial(
 ) {
   if (manifest.personalPilot && !manifest.stagedCrons)
     throw Error('PERSONAL_PILOT_SCHEDULE_REQUIRED');
+  // Only this fixed robots document and feed are eligible for the synthetic trial.
+  verifyTrialRobots(trialRobots);
   const tables = await excludeClosedDiagnostics(
     db,
     await trialTableNames(db),
@@ -228,27 +239,24 @@ export async function initializeProtectedTrial(
   );
 }
 
+// Post-transition guard for the processor's atomic write and delivery batch.
+function deliveryPermit(db: D1Database, now: number, message: TrialQueueWork) {
+  return db
+    .prepare(`SELECT MIN(c.expires_at,p.deadline,p.generation+${trialCollectionMs}) AS deadline FROM r10c_campaign_control c
+          JOIN r10c_campaign_slots s ON s.at=?2 AND s.claimed_at=?3
+          JOIN r10br5_stage p ON p.slot=s.at AND p.generation=s.claimed_at
+          JOIN r10br2_slots r ON r.scheduled_at=p.slot AND r.started_at=p.generation AND r.finished=0
+          JOIN r10br4_arm a ON a.slot=p.slot AND a.armed_at=p.armed_at AND a.mode='https'
+          WHERE c.id=1 AND ${openTrial} AND s.settled_at IS NULL AND p.deadline>?1 AND p.phase=?4
+            AND EXISTS (SELECT 1 FROM r10br2_control WHERE id=1 AND stopped=0)`)
+    .bind(now, message.slot, message.generation, message.phase);
+}
+
 /** A residual delivery is acknowledged by returning, without retry or new work. */
 export function protectedTrialConsumer(io: TrialIo, clock = Date.now) {
-  const consume = trialQueueConsumer(io, clock).queue;
+  const consume = trialQueueConsumer(io, clock, deliveryPermit).queue;
   if (!consume) throw Error('TRIAL_QUEUE_HANDLER_MISSING');
-  const handler: typeof consume = async (batch, env, ctx) => {
-    const { TRIAL_DB: db, TRIAL_QUEUE: queue } = env;
-    if (!db || !queue) return;
-    await consume(
-      batch,
-      {
-        ...env,
-        TRIAL_QUEUE: {
-          async send(message, options) {
-            await sendProtected(db, queue, clock, message, options);
-          },
-        },
-      },
-      ctx,
-    );
-  };
-  return handler;
+  return consume;
 }
 
 export function protectedFixture(clock = Date.now) {
@@ -261,6 +269,8 @@ export function protectedFixture(clock = Date.now) {
       return new Response(null, { status: 404 });
     try {
       const path = new URL(request.url).pathname;
+      // Evaluate in the existing fixture invocation before admitting a receipt.
+      if (path === '/robots.txt') verifyTrialRobots(trialRobots);
       const eligible =
         await env.TRIAL_DB.prepare(`INSERT OR IGNORE INTO r10c_fixture_receipts
         SELECT s.at,p.phase FROM r10c_campaign_control c
