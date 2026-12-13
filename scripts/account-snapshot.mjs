@@ -95,6 +95,23 @@ export async function accountSnapshot({
     workers.length > 100
   )
     throw new Error('RESOURCE_INVENTORY_INVALID');
+  const projectWorkers = new Set([
+    'astro-events-jp-staging',
+    'astro-events-jp-production',
+    'astro-r10br2-trial',
+    'astro-r10br5-processor',
+    'astro-r10br2-fixture',
+  ]);
+  const projectDatabases = new Set([
+    'astro-events-jp-staging',
+    'astro-events-jp-production',
+    'astro-r10c-pilot-20261211',
+  ]);
+  if (
+    workers.some((worker) => !projectWorkers.has(worker.id)) ||
+    databases.some((db) => !projectDatabases.has(db.name))
+  )
+    throw new Error('SHARED_ACCOUNT_INVENTORY_UNVERIFIED');
   let databaseBytes = 0,
     cronTriggers = 0;
   const projectCronTriggers = { staging: 0, production: 0 };

@@ -1,6 +1,11 @@
 import { spawnSync } from 'node:child_process';
-import { validateWranglerOperation } from './cloudflare-policy.mjs';
-import { preflight } from './path-policy.mjs';
+import { readFileSync } from 'node:fs';
+import {
+  assertCloudflareAccount,
+  cloudflareAccountId,
+} from './cloudflare-account.mjs';
+import { readConfig, validateWranglerOperation } from './cloudflare-policy.mjs';
+import { assertNoLinks, preflight } from './path-policy.mjs';
 import { wranglerFailure } from './wrangler-failure.mjs';
 export function runWrangler(
   args,
@@ -8,11 +13,37 @@ export function runWrangler(
 ) {
   const state = preflight();
   validateWranglerOperation(args, authorizedRemote);
+  if (authorizedRemote) {
+    if (
+      args.some((arg) =>
+        /^(?:--(?:cwd|account-id)(?:=|$)|-c|--config=)/.test(arg),
+      )
+    )
+      throw Error('CLOUDFLARE_CONFIG_OVERRIDE_FORBIDDEN');
+    const overrides = args.flatMap((arg, i) =>
+      arg === '--config' ? [args[i + 1]] : [],
+    );
+    if (overrides.length > 1)
+      throw Error('CLOUDFLARE_CONFIG_OVERRIDE_FORBIDDEN');
+    const file = overrides[0];
+    if (
+      overrides.length &&
+      (typeof file !== 'string' || !file.endsWith('.json'))
+    )
+      throw Error('CLOUDFLARE_CONFIG_OVERRIDE_FORBIDDEN');
+    if (file) assertNoLinks(file);
+    const config = file ? JSON.parse(readFileSync(file, 'utf8')) : readConfig();
+    assertCloudflareAccount(config.account_id);
+    for (const env of Object.values(config.env ?? {})) {
+      if (env.account_id !== undefined) assertCloudflareAccount(env.account_id);
+    }
+  }
   const env = {
     ...process.env,
     WRANGLER_SEND_METRICS: 'false',
     BROWSER: 'none',
     CI: 'true',
+    ...(authorizedRemote ? { CLOUDFLARE_ACCOUNT_ID: cloudflareAccountId } : {}),
   };
   if (state.localDriveVerified)
     Object.assign(env, {

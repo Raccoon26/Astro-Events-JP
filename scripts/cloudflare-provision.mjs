@@ -1,4 +1,5 @@
 import { readFileSync, writeFileSync } from 'node:fs';
+import { assertCloudflareAccount } from './cloudflare-account.mjs';
 import { cloudflareClient, getCloudflareToken } from './cloudflare-client.mjs';
 import {
   checkFreeAccount,
@@ -22,6 +23,8 @@ for (const target of ENVIRONMENTS)
     resources[target].crons?.length ?? 2,
   );
 const accountId = process.env.CLOUDFLARE_ACCOUNT_ID;
+assertCloudflareAccount(config.account_id);
+assertCloudflareAccount(accountId);
 if (
   !/^[a-f0-9]{32}$/.test(accountId ?? '') ||
   evidence.accountId !== accountId ||

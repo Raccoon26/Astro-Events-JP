@@ -1,5 +1,11 @@
 # 확장 개발 일정과 승인 순서
 
+## Cloudflare 계정과 운영 권한
+
+Astro-Events-JP 전 단계의 Workers, D1, Queue, Cron, 계측 및 배포는 Cloudflare 계정 1514f5aa90cda572796a699965567bee에 고정한다. 원격 작업 전 구성과 승인 자원·토큰 범위를 확인하고 불일치 시 중단한다. 다른 프로젝트의 개별 자원을 조회·변경하지 않는다. 비용 보호에는 지정 계정의 공급자 총량 지표를 사용한다. Workers Free와 별도 원격 승인 조건을 유지한다.
+
+R10D 합성 로컬 개발은 R10C와 별도 브랜치에서 병행할 수 있다. 실제 출처 수집, Telegram 발송, Profile B 정책 확대, staging 원격 migration과 Production 공개는 각 승인 이후에만 적용한다.
+
 ## 현재 우선순위
 
 검증한 천문 행사·천문학 정보를 일본어 X 수동 게시용 초안과 사진 출처·권리 정보로 정리해 Telegram으로 본인에게 전달하는 것이 첫 운영 목표다. Cloudflare Free에서 PC를 끈 상태로 독립 실행하며 월 서버 운영비 0엔을 목표로 한다. 앱 계정·회원·광고·스토어 출시와 공통 보안·무결성·비용 검증의 의존성을 [개인 운영 계획](docs/dev-r10c/personal-operation-roadmap.md)에 명시했다.

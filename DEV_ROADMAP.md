@@ -69,3 +69,7 @@ A 코드·시험·비용 설계·보호 병합을 판정한다. B 제한 staging
 ## DEV-10R-A 로컬 수집 전송
 
 DEV-10R-A는 승인형 Windows 대안을 마련했다. DEV-10R-B와 원격 egress 실증은 [별도 승인 경계](DEV10R_A_RELEASE_GATE.md)를 따른다.
+
+# Cloudflare account
+
+All current and future Astro-Events-JP stages target account `1514f5aa90cda572796a699965567bee` on Workers Free. Remote commands require a matching configuration, credential scope and resource manifest. Development on R10D can proceed locally on its own branch while R10C is pending. Live sources, Telegram, migrations and deployment retain their separate approvals.

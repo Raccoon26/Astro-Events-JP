@@ -1,4 +1,5 @@
 import { readFile } from 'node:fs/promises';
+import { assertCloudflareAccount } from './cloudflare-account.mjs';
 
 const endpoint = 'https://api.cloudflare.com/client/v4';
 
@@ -40,8 +41,7 @@ async function main() {
       'utf8',
     ),
   );
-  if (!/^[a-f0-9]{32}$/.test(evidence.accountId))
-    throw Error('R10C_OBSERVABILITY_ACCOUNT_UNKNOWN');
+  assertCloudflareAccount(evidence.accountId);
   if (process.stdin.isTTY) throw Error('R10C_OBSERVABILITY_USE_DPAPI_HELPER');
   let token = '';
   for await (const bytes of process.stdin) {
