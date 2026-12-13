@@ -345,6 +345,41 @@ describe('synthetic astronomy format contracts', () => {
       ),
     ).toThrow();
   });
+  it('separates canonical, article dates and representative image without inventing an original', () => {
+    const profile = scienceSourceCandidates.find(
+      (x) => x.id === 'esa-hubble',
+    )!.profile;
+    const url = 'https://esahubble.org/news/demo';
+    const representative = 'https://cdn.esahubble.org/images/demo.jpg';
+    const body = `<html lang="ja"><head><link rel="canonical" href="${url}">
+      <meta property="og:title" content="合成ニュース"><meta property="og:image:secure_url" content="${representative}">
+      <meta name="image:credit" content="Fixture credit"></head><body>
+      <time itemprop="datePublished" datetime="2026-11-01"></time><article>
+      <time itemprop="datePublished" datetime="2026-12-01"></time>
+      <time itemprop="dateModified" datetime="2026-12-02T09:00:00+09:00"></time></article></body></html>`;
+    const read = (html: string) =>
+      parseScienceDocument(html, 'text/html', url, profile, 'news').items[0];
+    expect(read(body)).toMatchObject({
+      originalUrl: url,
+      published: { precision: 'day', value: '2026-12-01' },
+      modified: { precision: 'instant', value: '2026-12-02T00:00:00.000Z' },
+      image: {
+        pageUrl: url,
+        representativeUrl: representative,
+        originalUrl: null,
+        credit: 'Fixture credit',
+        rights: 'unknown',
+      },
+    });
+    expect(
+      read(
+        body.replace(
+          '</article>',
+          '<time itemprop="datePublished" datetime="2026-12-03"></time></article>',
+        ),
+      )?.published,
+    ).toBeNull();
+  });
   it('rejects oversize payload, pre-cancelled work and invalid byte encoding', () => {
     expect(() => parse('星'.repeat(90_000))).toThrow('body-too-large');
     expect(() => parse(reference(), base, AbortSignal.abort())).toThrow(

@@ -14,3 +14,5 @@ npm run check
 ```
 
 실제 공식 출처의 Profile B 전송 보안 승인, 원격 수집, 이미지 이용 권리 조사, Telegram 발송, Production 활성화는 별도 범위다.
+
+[첫 공식 출처의 최소 승인 범위와 브랜치 통합 계획](first-source-and-integration.md)

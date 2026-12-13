@@ -185,7 +185,16 @@ export class ScienceTelegram {
           : '';
     const info = title + body;
     const xCopy = xParts.length
-      ? '\n\n【X投稿用・手動】\n' + xParts.join('\n\n────────\n\n')
+      ? '\n\n【X投稿用・手動】\n' +
+        xParts
+          .map((text, index) => {
+            const part =
+              xParts.length === 1 ? '' : `${index + 1}/${xParts.length}`;
+            const hint = text.length > 256 ? '本文からコピー' : '';
+            const label = [part, hint].filter(Boolean).join('｜');
+            return label ? `〔${label}〕\n${text}` : text;
+          })
+          .join('\n\n────────\n\n')
       : '';
     const includesX = xCopy.length > 0 && info.length + xCopy.length <= 4096;
     const copy = includesX ? info + xCopy : info;
@@ -207,7 +216,9 @@ export class ScienceTelegram {
                 p.type === 'attachment'
                   ? p.variant === 'thumbnail'
                     ? 'サムネイルの添付可'
-                    : '原版の添付可'
+                    : p.variant === 'representative'
+                      ? '代表画像の添付可'
+                      : '原版の添付可'
                   : '出典リンクのみ',
               )
               .join('、')

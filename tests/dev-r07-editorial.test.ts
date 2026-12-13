@@ -146,6 +146,26 @@ it('delivers a separately approved Japanese X draft through only one simulated T
   });
 }, 35000);
 
+it('preserves a valid X draft exceeding the Telegram clipboard limit in the message body', async () => {
+  const e = await fixture();
+  const sourceUrl = 'https://example.jp/r07/' + 'a'.repeat(259);
+  await seedOne(e.catalog, sample('fact', { sourceUrl }));
+  const x = await approve(e, 'r07-fact', 'x');
+  const parts = (await e.studio.preview(x.id))!.preview!.parts;
+  expect(parts).toHaveLength(1);
+  const text = parts[0]!.text;
+  expect(text.length).toBeGreaterThan(256);
+  expect(validateLength(text).valid).toBe(true);
+  await e.delivery.preferences('reader-a', '1100', pref(), 0);
+  const { copy } = await queued(e);
+  expect(await e.delivery.dispatch(copy, e.simulator)).toMatchObject({
+    state: 'sent',
+  });
+  const payload = e.simulator.requests[0]!.payload;
+  expect(payload.text).toContain('〔本文からコピー〕\n' + text);
+  expect(payload).not.toHaveProperty('reply_markup');
+}, 35000);
+
 it('keeps representative, original and page links behind independent rights approval', async () => {
   const e = await fixture();
   await seedOne(e.catalog, sample('celestial-object'));
