@@ -171,7 +171,11 @@ export class ScienceTelegram {
     ).first<number>('due');
     return result === null ? null : { ...schedule, due: result };
   }
-  private build(cadence: Group['cadence'], items: Prepared[]) {
+  private build(
+    cadence: Group['cadence'],
+    items: Prepared[],
+    xParts: string[] = [],
+  ) {
     const body = items.map((item) => item.text).join('\n\n────────\n\n');
     const title =
       cadence === 'daily'
@@ -179,7 +183,12 @@ export class ScienceTelegram {
         : cadence === 'weekly'
           ? '【天文情報・週次まとめ】\n\n'
           : '';
-    const copy = title + body;
+    const info = title + body;
+    const xCopy = xParts.length
+      ? '\n\n【X投稿用・手動】\n' + xParts.join('\n\n────────\n\n')
+      : '';
+    const includesX = xCopy.length > 0 && info.length + xCopy.length <= 4096;
+    const copy = includesX ? info + xCopy : info;
     const management = [
       '天文配信の確認',
       ...items.map((value) => {
@@ -207,7 +216,40 @@ export class ScienceTelegram {
       }),
     ].join('\n\n');
     if (copy.length > 4096 || management.length > 4096) return null;
-    return { copy, management };
+    return { copy, management, includesX };
+  }
+  private async copyBundle(
+    drafts: DraftRow[],
+    items: Prepared[],
+    cadence: Group['cadence'],
+  ) {
+    const approved =
+      drafts.length === 1 && drafts[0]
+        ? await this.studio.xCopyForTelegram(drafts[0])
+        : null;
+    const body = this.build(cadence, items, approved?.parts);
+    if (!body) return null;
+    // Telegram copy_text permits 1–256 characters. UTF-16 units are a conservative bound.
+    const keyboard = approved?.parts
+      .map((text, index) =>
+        text.length <= 256
+          ? [
+              {
+                text:
+                  approved.parts.length === 1
+                    ? 'X文面をコピー'
+                    : `X文面 ${index + 1} をコピー`,
+                copy_text: { text },
+              },
+            ]
+          : [],
+      )
+      .filter((row) => row.length);
+    return {
+      ...body,
+      keyboard: body.includesX ? keyboard : undefined,
+      xFence: body.includesX ? approved?.fence : undefined,
+    };
   }
   async assemble(recipient: string) {
     if (!contentId(recipient) || !(await this.studio.budget()))
@@ -273,13 +315,15 @@ export class ScienceTelegram {
         manifest,
       ]),
     );
-    const body = this.build(
-      first.cadence,
+    const body = await this.copyBundle(
+      accepted.map((x) => x.draft),
       accepted.map((x) => x.current),
+      first.cadence,
     );
     if (!body) return null;
     const encoded = JSON.stringify(manifest);
     const guards = accepted.map(({ draft }) => this.studio.fence(draft, now));
+    if (body.xFence) guards.push(body.xFence);
     const proof = await this.condition(
       accepted.map((x) => x.current),
       selected.prefs.revision,
@@ -384,6 +428,7 @@ export class ScienceTelegram {
       manifest.some((id) => typeof id !== 'string' || !short(id))
     )
       return null;
+    const drafts: DraftRow[] = [];
     const current: Prepared[] = [],
       fences: Fence[] = [];
     for (const id of manifest as string[]) {
@@ -402,9 +447,10 @@ export class ScienceTelegram {
       )
         return null;
       current.push(value);
+      drafts.push(draft);
       fences.push(this.studio.fence(draft, this.studio.clock()));
     }
-    const body = this.build(group.cadence, current);
+    const body = await this.copyBundle(drafts, current, group.cadence);
     if (
       !body ||
       body[delivery.part] !== delivery.body ||
@@ -412,7 +458,8 @@ export class ScienceTelegram {
       (await digest(delivery.body)) !== delivery.body_hash
     )
       return null;
-    return { ...selected, group, fences };
+    if (body.xFence) fences.push(body.xFence);
+    return { ...selected, group, fences, keyboard: body.keyboard };
   }
   private delivery(id: string) {
     if (!short(id)) throw Error('DELIVERY_ID');
@@ -505,6 +552,9 @@ export class ScienceTelegram {
         chat_id: reaffirmed.target.chat,
         text: row.body,
         link_preview_options: { is_disabled: true },
+        ...(row.part === 'copy' && reaffirmed.keyboard?.length
+          ? { reply_markup: { inline_keyboard: reaffirmed.keyboard } }
+          : {}),
       });
       receipt = response.externalId;
     } catch (error) {

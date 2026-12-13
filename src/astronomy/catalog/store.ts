@@ -10,6 +10,7 @@ import { sourceClasses } from '../contracts';
 import { decodeAstronomyContent, isInstant } from '../decode';
 import {
   mediaDisclosure,
+  mediaSourceLink,
   publicationDecision,
   publicContent,
 } from '../disclosure';
@@ -1088,6 +1089,20 @@ export class AstronomyCatalog {
       media: v.media.map((m) => ({
         id: m.id,
         original: mediaDisclosure(v, m.id, channel, policy, 'original'),
+        representative:
+          m.representativeUrl !== undefined
+            ? mediaDisclosure(
+                thumbnails,
+                m.id,
+                channel,
+                policy,
+                'representative',
+              )
+            : undefined,
+        page:
+          m.representativeUrl !== undefined
+            ? mediaSourceLink(v, m.id, channel, policy)
+            : undefined,
         thumbnail: mediaDisclosure(
           thumbnails,
           m.id,

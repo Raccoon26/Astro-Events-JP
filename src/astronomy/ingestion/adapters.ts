@@ -168,7 +168,9 @@ function apod(v: unknown): Batch {
         image:
           row.media_type === 'image'
             ? {
-                url: row.hdurl ?? row.url,
+                url: row.url,
+                originalUrl: row.hdurl,
+                pageUrl: url,
                 credit: row.copyright,
                 licenseHint: row.copyright ? 'copyrighted' : null,
               }
@@ -206,6 +208,7 @@ function nasaLibrary(v: unknown): Batch {
       image: preview
         ? {
             url: preview.href,
+            pageUrl: 'https://images.nasa.gov/details/' + data.nasa_id,
             credit: data.secondary_creator ?? data.photographer,
             observatory: data.center,
           }

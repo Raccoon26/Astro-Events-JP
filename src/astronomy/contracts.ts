@@ -99,6 +99,7 @@ export type Media = {
   sourceId: string;
   sourceUrl: PublicLink;
   originalUrl: PublicLink | null;
+  representativeUrl?: PublicLink | null;
   thumbnailUrl: PublicLink | null;
   owner: string | null;
   credit: string | null;

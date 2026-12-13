@@ -114,6 +114,75 @@ async function queued(env: Fixture, id = 'r07-fact') {
   return { draft, copy: batch!.parts[0]!.id, manage: batch!.parts[1]!.id };
 }
 
+it('delivers a separately approved Japanese X draft through only one simulated Telegram copy', async () => {
+  const e = await fixture();
+  await seedOne(e.catalog, sample('fact'));
+  const x = await approve(e, 'r07-fact', 'x');
+  const rendered = (await e.studio.preview(x.id))!.preview!;
+  expect(rendered.parts).toHaveLength(1);
+  const copyText = rendered.parts[0]!.text;
+  expect(validateLength(copyText).valid).toBe(true);
+  expect(await e.delivery.preferences('reader-a', '1100', pref(), 0)).toBe(
+    true,
+  );
+  const { copy } = await queued(e);
+  expect(await e.delivery.dispatch(copy, e.simulator)).toMatchObject({
+    state: 'sent',
+  });
+  expect(await e.delivery.dispatch(copy, e.simulator)).toMatchObject({
+    state: 'unchanged',
+  });
+  expect(e.simulator.requests).toHaveLength(1);
+  expect(e.simulator.requests[0]?.payload).toMatchObject({
+    text: expect.stringContaining(copyText),
+    link_preview_options: { is_disabled: true },
+    ...(copyText.length <= 256
+      ? {
+          reply_markup: {
+            inline_keyboard: [[{ copy_text: { text: copyText } }]],
+          },
+        }
+      : {}),
+  });
+}, 35000);
+
+it('keeps representative, original and page links behind independent rights approval', async () => {
+  const e = await fixture();
+  await seedOne(e.catalog, sample('celestial-object'));
+  const fixturePhoto = sample('official-photo', { photo: 'attachment' });
+  const media = fixturePhoto.content.media[0]!;
+  media.representativeUrl = 'https://example.jp/r07/rep.jpg';
+  expect(media.originalUrl).toBeTruthy();
+  fixturePhoto.extra.photoDetails[0]!.thumbnailRights = [
+    {
+      ...media.rights.find(
+        (right) => right.channel === 'telegram' && right.action === 'republish',
+      )!,
+    },
+    {
+      ...media.rights.find(
+        (right) => right.channel === 'telegram' && right.action === 'republish',
+      )!,
+      action: 'modify',
+    },
+  ];
+  await seedOne(e.catalog, fixturePhoto);
+  const draft = await e.studio.target(fixturePhoto.content.id, 'telegram');
+  expect(draft).toMatchObject({
+    state: 'draft',
+    text: expect.stringContaining('代表画像 ' + media.representativeUrl),
+  });
+  expect(draft).toMatchObject({
+    text: expect.stringContaining('高解像度原版 ' + media.originalUrl),
+  });
+  expect(draft).toMatchObject({
+    text: expect.stringContaining('画像掲載元 ' + media.sourceUrl),
+  });
+  expect(draft).toMatchObject({
+    text: expect.stringContaining(media.credit ?? 'missing-credit'),
+  });
+}, 35000);
+
 for (const [index, names] of [
   contentKinds.slice(0, 6),
   contentKinds.slice(6),
