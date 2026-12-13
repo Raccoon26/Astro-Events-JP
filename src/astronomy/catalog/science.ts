@@ -274,9 +274,12 @@ export function safeEvidenceUrls(
   return (
     content.sources.every((s) => link(s.originalUrl)) &&
     content.media.every((m) =>
-      [m.sourceUrl, m.originalUrl, m.thumbnailUrl].every(
-        (u) => u === null || link(u),
-      ),
+      [
+        m.sourceUrl,
+        m.originalUrl,
+        m.thumbnailUrl,
+        m.representativeUrl ?? null,
+      ].every((u) => u === null || link(u)),
     ) &&
     [
       ...content.textRights,

@@ -83,7 +83,7 @@ export function mediaDisclosure(
   mediaId: string,
   channel: VisibleChannel,
   policy: CurrentPolicy,
-  variant: 'original' | 'thumbnail',
+  variant: 'original' | 'thumbnail' | 'representative',
 ): PublicMedia {
   const m = content.media.find((item) => item.id === mediaId);
   if (!m || publicationDecision(content, channel, policy).state !== 'ready')
@@ -95,14 +95,19 @@ function presentMedia(
   m: Media,
   channel: VisibleChannel,
   now: Instant,
-  variant: 'original' | 'thumbnail',
+  variant: 'original' | 'thumbnail' | 'representative',
 ): PublicMedia {
   if (m.kind !== 'video') {
     const actions: RightsAction[] = ['republish'];
-    if (variant === 'thumbnail') actions.push('modify');
+    if (variant !== 'original') actions.push('modify');
     if (channel === 'ad-app') actions.push('commercial');
     const credits = approved(m.rights, channel, actions, now);
-    const url = variant === 'original' ? m.originalUrl : m.thumbnailUrl;
+    const url =
+      variant === 'original'
+        ? m.originalUrl
+        : variant === 'representative'
+          ? m.representativeUrl
+          : m.thumbnailUrl;
     if (credits && url && m.owner && m.credit)
       return {
         type: 'image',
@@ -124,6 +129,19 @@ function mediaLink(
         url: m.sourceUrl,
         credits: [...new Set([...(m.credit ? [m.credit] : []), ...credits])],
       }
+    : { type: 'hidden' };
+}
+
+export function mediaSourceLink(
+  content: AstronomyContent,
+  id: string,
+  channel: VisibleChannel,
+  policy: CurrentPolicy,
+): PublicMedia {
+  const media = content.media.find((value) => value.id === id);
+  return media &&
+    publicationDecision(content, channel, policy).state === 'ready'
+    ? mediaLink(media, policy.now)
     : { type: 'hidden' };
 }
 

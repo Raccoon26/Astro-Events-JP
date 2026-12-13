@@ -101,6 +101,40 @@ const atom = (suffix = 'v2') =>
   '<published>2026-12-01T00:00:00Z</published></entry></feed>';
 
 describe('synthetic astronomy format contracts', () => {
+  it('keeps APOD preview, original and official image page separate without granting rights', () => {
+    const profile = scienceSourceCandidates.find(
+      ({ id }) => id === 'nasa-apod',
+    )!.profile;
+    const parsePhoto = (hdurl: string) =>
+      parseScienceDocument(
+        JSON.stringify({
+          date: '2026-12-01',
+          title: '合成画像',
+          media_type: 'image',
+          copyright: 'Fixture owner',
+          url: 'https://apod.nasa.gov/fixture-small.jpg',
+          hdurl,
+        }),
+        'application/json',
+        profile.documentOrigin + profile.documentPaths[0],
+        profile,
+        'official-photo',
+      ).items[0];
+    expect(
+      parsePhoto('https://apod.nasa.gov/fixture-original.jpg')?.image,
+    ).toMatchObject({
+      representativeUrl: 'https://apod.nasa.gov/fixture-small.jpg',
+      originalUrl: 'https://apod.nasa.gov/fixture-original.jpg',
+      pageUrl: 'https://apod.nasa.gov/apod/ap261201.html',
+      rights: 'restricted',
+    });
+    for (const invalid of [
+      'https://example.invalid/original.jpg',
+      'https://apod.nasa.gov/large.jpg?token=fixture',
+    ]) {
+      expect(parsePhoto(invalid)?.image?.originalUrl).toBeNull();
+    }
+  });
   it.each(contentKinds)(
     'maps %s evidence into an unpublished R01 draft',
     async (kind) => {

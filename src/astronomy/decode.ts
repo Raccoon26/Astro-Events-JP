@@ -165,6 +165,9 @@ const media: Check = (value) =>
     sourceId: id,
     sourceUrl: link,
     originalUrl: nullable(link),
+    ...(record(value) && Object.hasOwn(value, 'representativeUrl')
+      ? { representativeUrl: nullable(link) }
+      : {}),
     thumbnailUrl: nullable(link),
     owner: nullable(label),
     credit: nullable(label),
