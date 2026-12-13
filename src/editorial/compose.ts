@@ -429,6 +429,7 @@ export async function compose(
     if (purpose === 'correction' && !c.revision.reasonJa) readyCopy = false;
     if (c.kind === 'official-photo' && !preview.length) readyCopy = false;
     headline = plain(c.titleJa);
+    const summary = plain(c.summaryJa);
     const title =
       (purpose === 'correction'
         ? '【訂正】'
@@ -437,7 +438,7 @@ export async function compose(
           : '【' + labels[c.kind] + '】') + headline;
     const blocks = [
       ...new Set([
-        plain(c.summaryJa),
+        ...(summary === headline ? [] : [summary]),
         ...details(c),
         '公開：' + jst(c.publishedAt),
         ...(edition.extra.explanationJa
