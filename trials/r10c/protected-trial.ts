@@ -164,12 +164,15 @@ export async function initializeProtectedTrial(
   db: D1Database,
   manifest: CampaignManifest & {
     stagedCrons?: Readonly<Record<string, string>>;
+    splitMeter?: boolean;
   },
   archivedOpensAt?: number | readonly number[],
   closedDiagnostics: readonly number[] = [],
 ) {
   if (manifest.personalPilot && !manifest.stagedCrons)
     throw Error('PERSONAL_PILOT_SCHEDULE_REQUIRED');
+  if (manifest.splitMeter && !manifest.stagedCrons)
+    throw Error('SPLIT_METER_SCHEDULE_REQUIRED');
   // Only this fixed robots document and feed are eligible for the synthetic trial.
   verifyTrialRobots(trialRobots);
   const tables = await excludeClosedDiagnostics(
@@ -220,6 +223,7 @@ export async function initializeProtectedTrial(
       manifest.closeoutAt,
       manifest.expiresAt,
       manifest.stagedCrons,
+      manifest.splitMeter,
     );
   await db.batch(
     [

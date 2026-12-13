@@ -18,11 +18,11 @@ const limits = {
 
 type Metric = keyof typeof limits;
 export const stagedSlotReservation = {
-  requests: 11,
-  reads: 220,
-  writes: 60,
+  requests: 12,
+  reads: 230,
+  writes: 68,
   queueOps: 16,
-  telemetryBytes: 125_000,
+  telemetryBytes: 135_000,
 } as const satisfies Record<Metric, number>;
 type Variant = 'br6' | 'r10c';
 type Slot = { at: number; variant: Variant };
@@ -72,7 +72,8 @@ export const campaignSchema = [
 export const supervisorMeterSchema = `CREATE TABLE r10c_supervisor_meter(
   slot INTEGER PRIMARY KEY REFERENCES r10c_campaign_slots(at),
   generation INTEGER NOT NULL, account TEXT NOT NULL, started_at INTEGER NOT NULL,
-  recorded_at INTEGER, payload TEXT, settlement_started_at INTEGER
+  recorded_at INTEGER, payload TEXT, settlement_started_at INTEGER,
+  profile_started_at INTEGER, profile_at INTEGER, profile_payload TEXT
 )`;
 
 function count(value: number) {

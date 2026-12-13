@@ -5,7 +5,7 @@ const offset = 3 * trialMinuteMs;
 const dayMs = 1440 * trialMinuteMs;
 type Tick = Readonly<{
   at: number;
-  phase: 'meter' | 'claim' | 'settle' | 'stop';
+  phase: 'profile' | 'meter' | 'claim' | 'settle' | 'stop';
   slot: number;
 }>;
 /** Start-to-start spacing ensures that official event windows remain disjoint. */
@@ -14,6 +14,7 @@ export function supervisorTicks(
   opensAt: number,
   closeoutAt: number,
   expiresAt: number,
+  splitMeter = false,
 ) {
   if (
     !slots.length ||
@@ -29,11 +30,13 @@ export function supervisorTicks(
     if (
       !Number.isSafeInteger(slot) ||
       slot % trialMinuteMs !== 0 ||
-      slot - offset < earliest ||
-      Math.floor((slot - offset) / dayMs) !==
+      slot - (splitMeter ? 2 : 1) * offset < earliest ||
+      Math.floor((slot - (splitMeter ? 2 : 1) * offset) / dayMs) !==
         Math.floor((slot + offset + trialStartDelayMs) / dayMs)
     )
       throw Error('INVALID_SUPERVISOR_SLOT');
+    if (splitMeter)
+      ticks.push({ at: slot - 2 * offset, phase: 'profile', slot });
     ticks.push(
       { at: slot - offset, phase: 'meter', slot },
       { at: slot, phase: 'claim', slot },
@@ -69,8 +72,15 @@ export async function installSchedule(
   closeoutAt: number,
   expiresAt: number,
   crons: Readonly<Record<string, string>>,
+  splitMeter = false,
 ) {
-  const ticks = supervisorTicks(slots, generation, closeoutAt, expiresAt);
+  const ticks = supervisorTicks(
+    slots,
+    generation,
+    closeoutAt,
+    expiresAt,
+    splitMeter,
+  );
   if (Object.keys(crons).length !== ticks.length)
     throw Error('INVALID_SUPERVISOR_CRON');
   const rows = ticks.map(({ at, phase, slot }) => {

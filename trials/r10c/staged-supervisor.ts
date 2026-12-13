@@ -1,5 +1,6 @@
 import planEvidence from '../../data/cloudflare-plan-evidence.json';
 import type { TrialQueueEnv } from '../../src/unattended/trial-queue-scheduler';
+import type { AccountProfile } from './account-meter';
 import { type AccountReading, stopCampaign } from './campaign';
 import type { InvocationVersions } from './invocations';
 import { trialMinuteMs, trialStartDelayMs } from './timing';
@@ -13,13 +14,62 @@ type Input = {
   queue: NonNullable<TrialQueueEnv['TRIAL_QUEUE']>;
   analytics: Pick<AnalyticsSQLBinding, 'query'>;
   versions: Readonly<Record<'br6' | 'r10c', InvocationVersions>>;
-  readAccount(): Promise<AccountReading>;
+  readAccount(): Promise<
+    AccountReading | Omit<AccountReading, 'plan' | 'cron'>
+  >;
+  readProfile?(): Promise<AccountProfile>;
   shutdown(): Promise<'prepared' | 'verified' | 'unverified' | 'ineligible'>;
   closeoutProbe?: boolean;
 };
 
 const open =
   'stopped=0 AND stopped_at IS NULL AND opens_at=?1 AND expires_at>?2';
+
+async function profile(
+  input: Input,
+  generation: number,
+  scheduledAt: number,
+  slot: number,
+  clock: () => number,
+) {
+  if (!input.readProfile) throw Error('PROFILE_NOT_CONFIGURED');
+  const started = clock();
+  const permit = await input.db
+    .prepare(`INSERT OR IGNORE INTO r10c_supervisor_meter
+    (slot,generation,account,started_at,profile_started_at)
+    SELECT s.at,c.opens_at,?4,0,?2 FROM r10c_campaign_control c
+    JOIN r10c_campaign_slots s ON s.at=?3 WHERE c.id=1 AND ${open}
+    AND c.opens_at<=?2 AND s.claimed_at IS NULL AND s.supervised_at IS NULL
+    RETURNING slot`)
+    .bind(generation, started, slot, planEvidence.accountId)
+    .first();
+  if (!permit) return false;
+  const reading = await input.readProfile();
+  const at = clock();
+  if (
+    reading.measuredAt < started ||
+    reading.measuredAt > at ||
+    at - started >= maxMeasurementMs ||
+    at - scheduledAt > trialStartDelayMs
+  )
+    throw Error('PROFILE_EXPIRED');
+  const result = await input.db
+    .prepare(`UPDATE r10c_supervisor_meter SET profile_at=?5,profile_payload=?6
+    WHERE generation=?1 AND profile_started_at=?2 AND slot=?3 AND account=?4
+      AND started_at=0 AND profile_at IS NULL
+      AND EXISTS(SELECT 1 FROM r10c_campaign_control WHERE id=1
+        AND stopped=0 AND stopped_at IS NULL AND opens_at=?1 AND expires_at>?5)`)
+    .bind(
+      generation,
+      started,
+      slot,
+      planEvidence.accountId,
+      at,
+      JSON.stringify(reading),
+    )
+    .run();
+  return result.meta.changes === 1;
+}
 
 async function meter(
   input: Input,
@@ -29,18 +79,72 @@ async function meter(
   clock: () => number,
 ) {
   const startedAt = clock();
-  const permit = await input.db
-    .prepare(`INSERT OR IGNORE INTO r10c_supervisor_meter
+  const permit = input.readProfile
+    ? await input.db
+        .prepare(`UPDATE r10c_supervisor_meter SET started_at=?2
+      WHERE generation=?1 AND slot=?3 AND account=?4 AND started_at=0
+        AND profile_at IS NOT NULL AND profile_at<?2
+        AND EXISTS(SELECT 1 FROM r10c_campaign_control WHERE id=1 AND ${open})
+        AND EXISTS(SELECT 1 FROM r10c_campaign_slots WHERE at=?3 AND claimed_at IS NULL AND supervised_at IS NULL)
+      RETURNING slot, profile_started_at, profile_at, profile_payload`)
+        .bind(generation, startedAt, slot, planEvidence.accountId)
+        .first<{
+          slot: number;
+          profile_started_at: number;
+          profile_at: number;
+          profile_payload: string;
+        }>()
+    : await input.db
+        .prepare(`INSERT OR IGNORE INTO r10c_supervisor_meter
     (slot,generation,account,started_at)
     SELECT s.at,c.opens_at,?4,?2 FROM r10c_campaign_control c
     JOIN r10c_campaign_slots s ON s.at=?3 WHERE c.id=1 AND ${open}
     AND c.opens_at<=?2 AND s.claimed_at IS NULL AND s.supervised_at IS NULL
     RETURNING slot`)
-    .bind(generation, startedAt, slot, planEvidence.accountId)
-    .first();
+        .bind(generation, startedAt, slot, planEvidence.accountId)
+        .first();
   if (!permit) return false;
   if (clock() - scheduledAt > trialStartDelayMs) throw Error('METER_EXPIRED');
-  const reading = await input.readAccount();
+  let configuration: AccountProfile | undefined;
+  if (input.readProfile) {
+    if (!('profile_payload' in permit)) throw Error('PROFILE_MISSING');
+    const row = permit as {
+      profile_payload: string;
+      profile_at: number;
+      profile_started_at: number;
+    };
+    configuration = JSON.parse(row.profile_payload);
+    const configTick = slot - 2 * offset;
+    if (
+      !configuration ||
+      configuration.plan !== 'free' ||
+      !Number.isSafeInteger(configuration.cron) ||
+      configuration.cron < 0 ||
+      !Number.isSafeInteger(configuration.measuredAt) ||
+      configuration.measuredAt < row.profile_started_at ||
+      configuration.measuredAt > row.profile_at ||
+      row.profile_started_at < configTick ||
+      row.profile_at - configTick > trialStartDelayMs ||
+      Math.floor(configuration.measuredAt / dayMs) !== Math.floor(slot / dayMs)
+    )
+      throw Error('PROFILE_STALE');
+    const { verifyControlInvocation } = await import('./invocations');
+    if (
+      !(await verifyControlInvocation(
+        input.analytics,
+        input.versions.r10c['astro-r10br2-trial'],
+        configTick,
+        row.profile_started_at,
+      ))
+    )
+      throw Error('PROFILE_OFFICIAL_EVIDENCE_UNAVAILABLE');
+  }
+  const measured = await input.readAccount();
+  const reading = (
+    configuration
+      ? { ...measured, plan: configuration.plan, cron: configuration.cron }
+      : measured
+  ) as AccountReading;
   const recordedAt = clock();
   if (
     !freshReading(reading, startedAt, recordedAt, slot, recordedAt) ||
@@ -198,7 +302,7 @@ export async function superviseStagedTick(
     .all<{
       at: number;
       slot: number;
-      phase: 'claim' | 'meter' | 'settle' | 'stop';
+      phase: 'profile' | 'claim' | 'meter' | 'settle' | 'stop';
       expires_at: number;
       stopped: number;
       stopped_at: number | null;
@@ -227,6 +331,10 @@ export async function superviseStagedTick(
     return 'stopped';
   }
   try {
+    if (tick.phase === 'profile')
+      return (await profile(input, generation, at, tick.slot, clock))
+        ? 'profiled'
+        : 'ignored';
     if (tick.phase === 'meter')
       return (await meter(input, generation, at, tick.slot, clock))
         ? 'metered'

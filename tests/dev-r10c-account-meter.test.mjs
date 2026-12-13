@@ -1,5 +1,10 @@
 import { expect, it, vi } from 'vitest';
-import { readTrialAccount } from '../trials/r10c/account-meter';
+import {
+  conservativeD1,
+  readTrialAccount,
+  readTrialProfile,
+  readTrialUsage,
+} from '../trials/r10c/account-meter';
 
 const now = Date.parse('2026-12-11T14:00:00Z');
 const scope = {
@@ -12,11 +17,35 @@ function services({
   redirect = false,
   queueMissing = false,
   sampled = false,
+  foreignWorker = false,
+  wrongDay = false,
 } = {}) {
   const fetcher = vi.fn(async (url, request) => {
     expect(request.redirect).toBe('manual');
     const { pathname } = new URL(url);
     let result;
+    if (pathname.endsWith('/graphql')) {
+      const body = JSON.parse(request.body);
+      expect(body.variables.account).toBe('1514f5aa90cda572796a699965567bee');
+      return Response.json({
+        data: {
+          viewer: {
+            accounts: [
+              {
+                d1AnalyticsAdaptiveGroups: [
+                  {
+                    dimensions: {
+                      date: wrongDay ? '2026-12-10' : '2026-12-11',
+                    },
+                    sum: { rowsRead: 90, rowsWritten: 25 },
+                  },
+                ],
+              },
+            ],
+          },
+        },
+      });
+    }
     if (pathname.endsWith('/usage/limit')) {
       if (redirect) return Response.redirect('https://redirect.invalid/', 302);
       result = {
@@ -35,7 +64,10 @@ function services({
         { rate_plan: { id: 'workers-free', public_name: 'Workers Free' } },
       ];
     } else if (pathname.endsWith('/scripts')) {
-      result = [{ id: 'astro-r10br2-trial' }];
+      result = [
+        { id: 'astro-r10br2-trial' },
+        ...(foreignWorker ? [{ id: 'other-project' }] : []),
+      ];
     } else if (pathname.endsWith('/schedules')) {
       result = { schedules: [{ cron: 'test-cron' }] };
     } else if (pathname.endsWith('/metrics')) {
@@ -101,3 +133,46 @@ it.each([
     ).rejects.toThrow(reason);
   },
 );
+
+it('splits configuration and live usage, selecting the conservative daily D1 measures', async () => {
+  const { fetcher, env } = services();
+  expect(await readTrialProfile(scope, env, () => now, fetcher)).toEqual({
+    plan: 'free',
+    cron: 1,
+    measuredAt: now,
+  });
+  expect(env.ANALYTICS_SQL.query).not.toHaveBeenCalled();
+  fetcher.mockClear();
+  expect(await readTrialUsage(scope, env, () => now, fetcher)).toMatchObject({
+    reads: 100,
+    writes: 25,
+  });
+  expect(
+    fetcher.mock.calls.every(
+      ([url]) => !url.includes('/scripts') && !url.includes('/subscriptions'),
+    ),
+  ).toBe(true);
+  expect(
+    conservativeD1(
+      { reads: 32914, writes: 5495 },
+      { reads: 9707, writes: 1573 },
+    ),
+  ).toEqual({ reads: 32914, writes: 5495 });
+});
+
+it('rejects topology covering another project before querying its schedules', async () => {
+  const { fetcher, env } = services({ foreignWorker: true });
+  await expect(
+    readTrialProfile(scope, env, () => now, fetcher),
+  ).rejects.toThrow('worker-list');
+  expect(fetcher.mock.calls.some(([url]) => url.endsWith('/schedules'))).toBe(
+    false,
+  );
+});
+
+it('rejects a dashboard total for a different UTC day', async () => {
+  const { fetcher, env } = services({ wrongDay: true });
+  await expect(readTrialUsage(scope, env, () => now, fetcher)).rejects.toThrow(
+    'd1-dashboard-scope',
+  );
+});

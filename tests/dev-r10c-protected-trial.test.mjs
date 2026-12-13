@@ -571,10 +571,16 @@ it('blocks subsequent wakes permanently when official prior evidence is delayed'
 
 const editorToken = 'a'.repeat(32);
 
-async function staged({ invalidControlAt = null, missing = false } = {}) {
+async function staged({
+  invalidControlAt = null,
+  missing = false,
+  split = false,
+} = {}) {
   const h = await harness();
-  const stagedSlots = [3, 18, 33].map((minute) => start + minute * 60_000);
-  const closeout = start + 39 * 60_000;
+  const stagedSlots = [3, 18, 33].map(
+    (minute) => start + (minute + (split ? 3 : 0)) * 60_000,
+  );
+  const closeout = start + (split ? 42 : 39) * 60_000;
   const expires = closeout + 180_000;
   for (const [i, at] of [...stagedSlots.entries()].reverse()) {
     await db
@@ -589,14 +595,27 @@ async function staged({ invalidControlAt = null, missing = false } = {}) {
     )
     .bind(expires, closeout)
     .run();
-  const ticks = supervisorTicks(stagedSlots, start, closeout, expires);
+  const ticks = supervisorTicks(stagedSlots, start, closeout, expires, split);
   const cron = 'approved-campaign-expression';
   const declared = Object.fromEntries(ticks.map(({ at }) => [at, cron]));
-  await installSchedule(db, stagedSlots, start, closeout, expires, declared);
+  await installSchedule(
+    db,
+    stagedSlots,
+    start,
+    closeout,
+    expires,
+    declared,
+    split,
+  );
   await db
     .prepare('UPDATE r10c_campaign_control SET stopped=0 WHERE id=1')
     .run();
   const readAccount = vi.fn(async () => usage(time));
+  const readProfile = vi.fn(async () => ({
+    plan: 'free',
+    cron: 2,
+    measuredAt: time,
+  }));
   const shutdown = vi.fn(async () => 'verified');
   const query = vi.fn(async ({ query, params }) => {
     const scheduled = Date.parse(params.start);
@@ -624,6 +643,7 @@ async function staged({ invalidControlAt = null, missing = false } = {}) {
         analytics: { query },
         versions: { br6: scriptVersions, r10c: scriptVersions },
         readAccount,
+        ...(split ? { readProfile } : {}),
         shutdown,
       },
       clock,
@@ -643,9 +663,29 @@ async function staged({ invalidControlAt = null, missing = false } = {}) {
     expires,
     stagedSlots,
     readAccount,
+    readProfile,
     shutdown,
   };
 }
+
+it('requires independently measured profile evidence before consuming volatile usage', async () => {
+  const s = await staged({ split: true, invalidControlAt: start });
+  expect(await s.run(start)).toBe('profiled');
+  expect(await s.run(start)).toBe('ignored');
+  expect(s.readProfile).toHaveBeenCalledTimes(1);
+  expect(await s.run(s.stagedSlots[0] - 180_000)).toBe('stopped');
+  expect(s.readAccount).not.toHaveBeenCalled();
+  expect(s.h.pending).toHaveLength(0);
+});
+
+it('carries a current slot profile through volatile metering into a single claim', async () => {
+  const s = await staged({ split: true });
+  expect(await s.run(start)).toBe('profiled');
+  expect(await s.run(s.stagedSlots[0] - 180_000)).toBe('metered');
+  expect(await s.run(s.stagedSlots[0])).toBe('claimed');
+  expect(await s.run(s.stagedSlots[0])).toBe('ignored');
+  expect(s.readAccount).toHaveBeenCalledTimes(1);
+});
 
 it('paces metering, claims, settlement and physical shutdown in disjoint timed calls', async () => {
   const s = await staged();

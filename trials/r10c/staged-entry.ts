@@ -48,9 +48,13 @@ export default {
       analytics: env.ANALYTICS_SQL,
       versions: { br6: versions, r10c: versions },
       closeoutProbe,
+      readProfile: async () => {
+        const { readTrialProfile } = await import('./account-meter');
+        return readTrialProfile(scope, env);
+      },
       readAccount: async () => {
-        const { readTrialAccount } = await import('./account-meter');
-        return readTrialAccount(scope, env);
+        const { readTrialUsage } = await import('./account-meter');
+        return readTrialUsage(scope, env);
       },
       shutdown: async () => {
         const { shutdownStagedTrial } = await import('./control-plane');

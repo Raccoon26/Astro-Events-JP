@@ -71,11 +71,16 @@ async function countCrons(token: string, fetcher: typeof fetch) {
     'worker-list',
   );
   const ids = new Set<string>();
+  const knownWorkers = [
+    'astro-events-jp-staging',
+    'astro-events-jp-production',
+    'astro-r10br2-trial',
+    'astro-r10br5-processor',
+    'astro-r10br2-fixture',
+  ];
   for (const { id } of workers) {
     requireValue(
-      typeof id === 'string' &&
-        /^[a-zA-Z0-9_-]{1,64}$/.test(id) &&
-        !ids.has(id),
+      typeof id === 'string' && knownWorkers.includes(id) && !ids.has(id),
       'worker-list',
     );
     ids.add(id);
@@ -152,12 +157,13 @@ type Usage = {
 };
 type Subscription = { rate_plan: { id: string; public_name: string } };
 
-export async function readTrialAccount(
-  scope: Scope,
-  env: MeterEnv,
-  clock = Date.now,
-  fetcher = fetch,
-): Promise<AccountReading> {
+export type AccountProfile = Pick<
+  AccountReading,
+  'plan' | 'cron' | 'measuredAt'
+>;
+type UsageReading = Omit<AccountReading, 'plan' | 'cron'>;
+
+function verifyScope(scope: Scope) {
   requireValue(
     uuid(scope.db) &&
       /^[a-f0-9]{32}$/.test(scope.queue) &&
@@ -165,20 +171,123 @@ export async function readTrialAccount(
       scope.dbCount > 0,
     'account-scope',
   );
+}
+
+export async function readTrialProfile(
+  scope: Scope,
+  env: MeterEnv,
+  clock = Date.now,
+  fetcher = fetch,
+): Promise<AccountProfile> {
+  verifyScope(scope);
+  const measuredAt = clock();
+  const [limit, subs, cron] = await Promise.all([
+    get<Limit>('/observability/usage/limit', env.R10C_OBS, fetcher),
+    get<Subscription[]>('/subscriptions', env.R10C_READ, fetcher),
+    countCrons(env.R10C_READ, fetcher),
+  ]);
+  requireValue(
+    clock() - measuredAt < 12_000 && utcDay(measuredAt) === utcDay(clock()),
+    'stale-meter',
+  );
+  requireValue(
+    limit?.plan === 'free' &&
+      limit.status === 'normal' &&
+      limit.sample_rate === 1 &&
+      limit.limit?.unit === 'bytes' &&
+      limit.limit.daily === 500_000_000,
+    'free-plan',
+  );
+  requireValue(
+    Array.isArray(subs) &&
+      subs.every(
+        ({ rate_plan: p }) =>
+          typeof p?.id === 'string' &&
+          (!/workers|d1/i.test(p.id + ' ' + p.public_name) ||
+            /free/i.test(p.id + ' ' + p.public_name)),
+      ),
+    'subscription',
+  );
+  return { measuredAt, plan: 'free', cron };
+}
+
+/** Same UTC day, account-wide totals. Conflicting estimates never lower a reservation. */
+export function conservativeD1(
+  sql: { reads: number; writes: number },
+  dashboard: { reads: number; writes: number },
+) {
+  requireValue(
+    [sql.reads, sql.writes, dashboard.reads, dashboard.writes].every(counter),
+    'd1-usage-missing',
+  );
+  return {
+    reads: Math.max(sql.reads, dashboard.reads),
+    writes: Math.max(sql.writes, dashboard.writes),
+  };
+}
+
+async function dashboardD1(day: string, token: string, fetcher: typeof fetch) {
+  const res = await fetcher('https://api.cloudflare.com/client/v4/graphql', {
+    method: 'POST',
+    redirect: 'manual',
+    signal: AbortSignal.timeout(4_000),
+    headers: {
+      Authorization: `Bearer ${token}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      query:
+        'query($account:string!,$day:Date!){viewer{accounts(filter:{accountTag:$account}){d1AnalyticsAdaptiveGroups(limit:2,filter:{date_geq:$day,date_leq:$day}){dimensions{date}sum{rowsRead rowsWritten}}}}}',
+      variables: { account: planEvidence.accountId, day },
+    }),
+  });
+  requireValue(res.status === 200 && !res.redirected, 'd1-dashboard-http');
+  const result = await res.json<{
+    errors?: unknown[];
+    data?: {
+      viewer?: {
+        accounts?: {
+          d1AnalyticsAdaptiveGroups?: {
+            dimensions: { date: string };
+            sum: { rowsRead: number; rowsWritten: number };
+          }[];
+        }[];
+      };
+    };
+  }>();
+  const accounts = result.data?.viewer?.accounts;
+  const entries = accounts?.[0]?.d1AnalyticsAdaptiveGroups;
+  requireValue(
+    !result.errors?.length &&
+      accounts?.length === 1 &&
+      entries?.length === 1 &&
+      entries[0]?.dimensions.date === day &&
+      entries[0].sum,
+    'd1-dashboard-scope',
+  );
+  return { reads: entries[0].sum.rowsRead, writes: entries[0].sum.rowsWritten };
+}
+
+export async function readTrialUsage(
+  scope: Scope,
+  env: MeterEnv,
+  clock = Date.now,
+  fetcher = fetch,
+  reconcileD1 = true,
+): Promise<UsageReading> {
+  verifyScope(scope);
   const measuredAt = clock();
   const day = utcDay(measuredAt);
   const start = day + 'T00:00:00Z';
   const end = new Date(measuredAt).toISOString();
   const params = { start, end };
-  const [limit, usage, subs, queue, requests, d1, operations, storage, cron] =
+  const [usage, queue, requests, d1, operations, storage, dashboard] =
     await Promise.all([
-      get<Limit>('/observability/usage/limit', env.R10C_OBS, fetcher),
       get<Usage>(
         `/workers/observability/usage?from=${Date.parse(start)}&to=${measuredAt}&tz=UTC`,
         env.R10C_OBS,
         fetcher,
       ),
-      get<Subscription[]>('/subscriptions', env.R10C_READ, fetcher),
       get<{ backlog_count: number }>(
         `/queues/${scope.queue}/metrics`,
         env.R10C_READ,
@@ -209,29 +318,11 @@ export async function readTrialAccount(
           end,
         },
       }),
-      countCrons(env.R10C_READ, fetcher),
+      reconcileD1 ? dashboardD1(day, env.R10C_READ, fetcher) : null,
     ]);
   requireValue(
     clock() - measuredAt < 12_000 && day === utcDay(clock()),
     'stale-meter',
-  );
-  requireValue(
-    limit?.plan === 'free' &&
-      limit.status === 'normal' &&
-      limit.sample_rate === 1 &&
-      limit.limit?.unit === 'bytes' &&
-      limit.limit.daily === 500_000_000,
-    'free-plan',
-  );
-  requireValue(
-    Array.isArray(subs) &&
-      subs.every(
-        ({ rate_plan: p }) =>
-          typeof p?.id === 'string' &&
-          (!/workers|d1/i.test(p.id + ' ' + p.public_name) ||
-            /free/i.test(p.id + ' ' + p.public_name)),
-      ),
-    'subscription',
   );
   requireValue(
     counter(usage?.events) && Array.isArray(usage?.breakdown),
@@ -260,7 +351,6 @@ export async function readTrialAccount(
       d1.writes,
       operations.events,
       operations.operations,
-      cron,
       queue?.backlog_count,
     ].every(counter),
     'usage-missing',
@@ -268,14 +358,25 @@ export async function readTrialAccount(
   requireValue(storage.rows === storage.data?.length, 'storage-count');
   return {
     measuredAt,
-    plan: 'free',
     requests: requests.requests,
-    reads: d1.reads,
-    writes: d1.writes,
+    ...(dashboard ? conservativeD1(d1, dashboard) : d1),
     telemetryBytes: bytes,
     queueOps: operations.operations,
     queueBacklog: queue.backlog_count,
-    cron,
     ...storageFor(storage.data, measuredAt, scope),
   };
+}
+
+/** Retained for the legacy isolated harness. New schedules use separate invocations. */
+export async function readTrialAccount(
+  scope: Scope,
+  env: MeterEnv,
+  clock = Date.now,
+  fetcher = fetch,
+): Promise<AccountReading> {
+  const [profile, usage] = await Promise.all([
+    readTrialProfile(scope, env, clock, fetcher),
+    readTrialUsage(scope, env, clock, fetcher, false),
+  ]);
+  return { ...profile, ...usage };
 }
