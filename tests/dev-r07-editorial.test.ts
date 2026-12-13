@@ -166,6 +166,21 @@ it('preserves a valid X draft exceeding the Telegram clipboard limit in the mess
   expect(payload).not.toHaveProperty('reply_markup');
 }, 35000);
 
+it('keeps the source and supported detail when the Japanese summary repeats the headline', async () => {
+  const e = await fixture();
+  const item = sample('fact');
+  item.content.summaryJa = item.content.titleJa;
+  await seedOne(e.catalog, item);
+  const x = await approve(e, item.content.id, 'x');
+  const draft = (await e.studio.preview(x.id))!.preview!;
+  expect(draft.parts).toHaveLength(1);
+  const part = draft.parts[0]!.text;
+  expect(part.split(item.content.titleJa)).toHaveLength(2);
+  expect(part).toContain(item.content.sources[0]!.originalUrl);
+  expect(part).toContain('光年は距離の単位');
+  expect(validateLength(part).valid).toBe(true);
+}, 35000);
+
 it('keeps representative, original and page links behind independent rights approval', async () => {
   const e = await fixture();
   await seedOne(e.catalog, sample('celestial-object'));
