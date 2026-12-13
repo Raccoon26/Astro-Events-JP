@@ -478,10 +478,12 @@ export async function compose(
       ...(credit.length ? ['クレジット：' + credit.join('／')] : []),
       ...(enhancedTelegram && preview.length
         ? [
-            '画像利用条件 ' +
-              (preview.some((p) => p.type === 'attachment')
-                ? '許可範囲内で利用可・クレジット必須'
-                : '出典リンクのみ・転載未確認'),
+            ...(preview.some((p) => p.type === 'attachment')
+              ? ['直接画像：許可範囲内で利用可・クレジット必須']
+              : []),
+            ...(preview.some((p) => p.type === 'source-link')
+              ? ['掲載元リンク：ページの画像利用条件を確認']
+              : []),
           ]
         : []),
       ...(enhancedTelegram ? links.map(labelsForLink) : links),
