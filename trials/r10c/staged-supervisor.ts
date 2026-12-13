@@ -11,7 +11,7 @@ const maxMeasurementMs = 12_000;
 
 type Input = {
   db: D1Database;
-  queue: NonNullable<TrialQueueEnv['TRIAL_QUEUE']>;
+  queue?: NonNullable<TrialQueueEnv['TRIAL_QUEUE']>;
   analytics: Pick<AnalyticsSQLBinding, 'query'>;
   versions: Readonly<Record<'br6' | 'r10c', InvocationVersions>>;
   readAccount(): Promise<
@@ -20,6 +20,7 @@ type Input = {
   readProfile?(): Promise<AccountProfile>;
   shutdown(): Promise<'prepared' | 'verified' | 'unverified' | 'ineligible'>;
   closeoutProbe?: boolean;
+  meterProbe?: boolean;
 };
 
 const open =
@@ -194,7 +195,8 @@ async function claim(
   slot: number,
   clock: () => number,
 ) {
-  const { db, analytics, versions } = input;
+  const { db, analytics, versions, queue } = input;
+  if (!queue) throw Error('QUEUE_NOT_CONFIGURED');
   const now = clock();
   const ready = await db
     .prepare(`UPDATE r10c_campaign_slots SET supervised_at=?2
@@ -265,7 +267,7 @@ async function claim(
     clock() - slot > trialStartDelayMs
   )
     throw Error('CONTROL_EVIDENCE_UNAVAILABLE');
-  return dispatchProtectedSlot(db, input.queue, slot, reading, clock, 'staged');
+  return dispatchProtectedSlot(db, queue, slot, reading, clock, 'staged');
 }
 
 /** Each tick runs in its own Scheduled invocation. No external effects after a terminal latch. */
@@ -320,6 +322,12 @@ export async function superviseStagedTick(
       control.stopped !== 1 ||
       control.stopped_at === null ||
       now >= control.expires_at)
+  )
+    return 'ignored';
+  if (
+    input.meterProbe &&
+    (control.stopped_at !== null ||
+      (tick.phase !== 'profile' && tick.phase !== 'meter'))
   )
     return 'ignored';
   if (control.stopped_at !== null) return input.shutdown();

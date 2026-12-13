@@ -14,4 +14,6 @@
 
 기존 Pilot 5/10, 연속 성공 0/3, 안정성 0/30과 실제 수집 전 정지 증거를 유지한다. 우선 검증은 새 계측 경로만 대상으로 한다. 전체 Pilot, 실출처 및 실제 발송은 이 로컬 변경에서 실행하지 않았다.
 
+[무수집 계측 검증 및 재개 조건](meter-probe.md)
+
 [Analytics SQL 표본 처리](https://developers.cloudflare.com/analytics/sql-api/sql-reference/functions/#adaptive-sampling) · [D1 대시보드 지표](https://developers.cloudflare.com/d1/observability/metrics-analytics/)

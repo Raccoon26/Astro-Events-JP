@@ -575,6 +575,7 @@ async function staged({
   invalidControlAt = null,
   missing = false,
   split = false,
+  meterProbe = false,
 } = {}) {
   const h = await harness();
   const stagedSlots = [3, 18, 33].map(
@@ -639,7 +640,7 @@ async function staged({
       start,
       {
         db,
-        queue: h.env.TRIAL_QUEUE,
+        ...(meterProbe ? { meterProbe } : { queue: h.env.TRIAL_QUEUE }),
         analytics: { query },
         versions: { br6: scriptVersions, r10c: scriptVersions },
         readAccount,
@@ -685,6 +686,24 @@ it('carries a current slot profile through volatile metering into a single claim
   expect(await s.run(s.stagedSlots[0])).toBe('claimed');
   expect(await s.run(s.stagedSlots[0])).toBe('ignored');
   expect(s.readAccount).toHaveBeenCalledTimes(1);
+});
+
+it('runs only the two metering calls even when a sealed claim or shutdown tick is delivered', async () => {
+  const s = await staged({ split: true, meterProbe: true });
+  const [slot] = s.stagedSlots;
+  expect(await s.run(start)).toBe('profiled');
+  expect(await s.run(slot - 180_000)).toBe('metered');
+  for (const at of [slot, slot + 180_000, s.closeout, s.expires])
+    expect(await s.run(at)).toBe('ignored');
+  expect(s.readAccount).toHaveBeenCalledTimes(1);
+  expect(s.shutdown).not.toHaveBeenCalled();
+  expect(s.h.pending).toHaveLength(0);
+  expect(
+    await db
+      .prepare('SELECT claimed_at FROM r10c_campaign_slots WHERE at=?')
+      .bind(slot)
+      .first('claimed_at'),
+  ).toBeNull();
 });
 
 it('paces metering, claims, settlement and physical shutdown in disjoint timed calls', async () => {

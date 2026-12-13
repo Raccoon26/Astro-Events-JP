@@ -12,14 +12,15 @@ type Scope = {
 
 type StagedEnv = {
   TRIAL_DB: D1Database;
-  TRIAL_QUEUE: NonNullable<TrialQueueEnv['TRIAL_QUEUE']>;
+  TRIAL_QUEUE?: NonNullable<TrialQueueEnv['TRIAL_QUEUE']>;
   ANALYTICS_SQL: AnalyticsSQLBinding;
   CF_VERSION_METADATA: { id: string };
   R10C_STAGE_SCOPE: string;
   R10C_READ: string;
   R10C_OBS: string;
-  R10C_EDITOR: string;
+  R10C_EDITOR?: string;
   R10C_CLOSEOUT_PROBE?: '1';
+  R10C_METER_PROBE?: '1';
 };
 
 export default {
@@ -32,11 +33,23 @@ export default {
       throw Error('INVALID_SUPERVISOR_SCOPE');
     const scope: Scope = JSON.parse(env.R10C_STAGE_SCOPE);
     const closeoutProbe = env.R10C_CLOSEOUT_PROBE === '1';
+    const meterProbe = env.R10C_METER_PROBE === '1';
     if (
       closeoutProbe &&
       (env.TRIAL_QUEUE || env.ANALYTICS_SQL || env.R10C_READ || env.R10C_OBS)
     )
       throw Error('CLOSEOUT_PROBE_BINDINGS_NOT_ISOLATED');
+    if (
+      meterProbe &&
+      (closeoutProbe ||
+        env.TRIAL_QUEUE ||
+        env.R10C_EDITOR ||
+        !env.ANALYTICS_SQL ||
+        !env.R10C_READ ||
+        !env.R10C_OBS)
+    )
+      throw Error('METER_PROBE_BINDINGS_NOT_ISOLATED');
+    if (!meterProbe && !env.R10C_EDITOR) throw Error('SHUTDOWN_NOT_CONFIGURED');
     const versions = {
       'astro-r10br2-trial': env.CF_VERSION_METADATA.id,
       'astro-r10br5-processor': scope.processorVersion,
@@ -44,10 +57,11 @@ export default {
     };
     const result = await superviseStagedTick(event, scope.generation, {
       db: env.TRIAL_DB,
-      queue: env.TRIAL_QUEUE,
+      ...(env.TRIAL_QUEUE ? { queue: env.TRIAL_QUEUE } : {}),
       analytics: env.ANALYTICS_SQL,
       versions: { br6: versions, r10c: versions },
       closeoutProbe,
+      meterProbe,
       readProfile: async () => {
         const { readTrialProfile } = await import('./account-meter');
         return readTrialProfile(scope, env);
@@ -57,6 +71,7 @@ export default {
         return readTrialUsage(scope, env);
       },
       shutdown: async () => {
+        if (!env.R10C_EDITOR) throw Error('SHUTDOWN_NOT_CONFIGURED');
         const { shutdownStagedTrial } = await import('./control-plane');
         return shutdownStagedTrial(
           env.TRIAL_DB,
