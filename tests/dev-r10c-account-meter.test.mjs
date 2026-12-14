@@ -18,6 +18,9 @@ function services({
   queueMissing = false,
   sampled = false,
   foreignWorker = false,
+  scheduleDenied = false,
+  pagination = false,
+  invalidScript = false,
   wrongDay = false,
 } = {}) {
   const fetcher = vi.fn(async (url, request) => {
@@ -67,8 +70,17 @@ function services({
       result = [
         { id: 'astro-r10br2-trial' },
         ...(foreignWorker ? [{ id: 'other-project' }] : []),
+        ...(invalidScript ? [{ id: 'outside/other' }] : []),
       ];
+      if (pagination)
+        return Response.json({
+          success: true,
+          result,
+          result_info: { total_pages: 2 },
+        });
     } else if (pathname.endsWith('/schedules')) {
+      if (scheduleDenied && pathname.includes('other-project'))
+        return new Response(null, { status: 403 });
       result = { schedules: [{ cron: 'test-cron' }] };
     } else if (pathname.endsWith('/metrics')) {
       result = { backlog_count: 0 };
@@ -160,15 +172,32 @@ it('splits configuration and live usage, selecting the conservative daily D1 mea
   ).toEqual({ reads: 32914, writes: 5495 });
 });
 
-it('rejects topology covering another project before querying its schedules', async () => {
+it('includes other projects in the account total using only schedule reads', async () => {
   const { fetcher, env } = services({ foreignWorker: true });
-  await expect(
-    readTrialProfile(scope, env, () => now, fetcher),
-  ).rejects.toThrow('worker-list');
-  expect(fetcher.mock.calls.some(([url]) => url.endsWith('/schedules'))).toBe(
-    false,
+  expect(await readTrialProfile(scope, env, () => now, fetcher)).toMatchObject({
+    cron: 2,
+  });
+  const remote = fetcher.mock.calls.filter(([url]) =>
+    url.includes('other-project'),
   );
+  expect(remote).toHaveLength(1);
+  expect(remote[0][0]).toMatch(/\/scripts\/other-project\/schedules$/);
+  expect(remote[0][1].method).toBeUndefined();
 });
+
+it.each([
+  [{ foreignWorker: true, scheduleDenied: true }, 'control-http'],
+  [{ pagination: true }, 'control-envelope'],
+  [{ invalidScript: true }, 'worker-list'],
+])(
+  'never treats incomplete account schedule coverage as free capacity (%j)',
+  async (mode, reason) => {
+    const { fetcher, env } = services(mode);
+    await expect(
+      readTrialProfile(scope, env, () => now, fetcher),
+    ).rejects.toThrow(reason);
+  },
+);
 
 it('rejects a dashboard total for a different UTC day', async () => {
   const { fetcher, env } = services({ wrongDay: true });

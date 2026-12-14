@@ -6,6 +6,10 @@ const queryWindow = ' WHERE timestamp >= $start AND timestamp < $end';
 const storageLookback = 900_000;
 const trialStorageLimit = 32_000_000;
 const projectStopBytes = 320_000_000;
+// Reserve subrequests for the inventory, both plan reads and runtime overhead.
+const maxMeteredWorkers = 40;
+// The profile can have two other REST reads in flight on Workers Free.
+const scheduleReadConcurrency = 4;
 const utcDay = (at: number) => new Date(at).toISOString().slice(0, 10);
 const counter = (n: number) => Number.isSafeInteger(n) && n >= 0;
 const uuid = (s: string) =>
@@ -61,44 +65,43 @@ async function one<T extends Record<string, unknown>>(
 }
 
 async function countCrons(token: string, fetcher: typeof fetch) {
-  const workers = await get<{ id: string }[]>(
+  const workers = await get<{ id?: unknown }[]>(
     '/workers/scripts?per_page=100',
     token,
     fetcher,
   );
   requireValue(
-    Array.isArray(workers) && workers.length > 0 && workers.length <= 12,
+    Array.isArray(workers) &&
+      workers.length > 0 &&
+      workers.length <= maxMeteredWorkers,
     'worker-list',
   );
   const ids = new Set<string>();
-  const knownWorkers = [
-    'astro-events-jp-staging',
-    'astro-events-jp-production',
-    'astro-r10br2-trial',
-    'astro-r10br5-processor',
-    'astro-r10br2-fixture',
-  ];
-  for (const { id } of workers) {
+  for (const worker of workers) {
+    const id = worker?.id;
     requireValue(
-      typeof id === 'string' && knownWorkers.includes(id) && !ids.has(id),
+      typeof id === 'string' && /^[a-z0-9_-]{1,64}$/i.test(id) && !ids.has(id),
       'worker-list',
     );
     ids.add(id);
   }
-  const lists = await Promise.all(
-    workers.map(({ id }) =>
-      get<{ schedules: unknown[] }>(
-        `/workers/scripts/${id}/schedules`,
-        token,
-        fetcher,
-      ),
-    ),
-  );
-  requireValue(
-    lists.every(({ schedules }) => Array.isArray(schedules)),
-    'cron-inventory',
-  );
-  return lists.reduce((sum, { schedules }) => sum + schedules.length, 0);
+  const names = [...ids];
+  let total = 0;
+  for (let i = 0; i < names.length; i += scheduleReadConcurrency) {
+    const counts = await Promise.all(
+      names.slice(i, i + scheduleReadConcurrency).map(async (id) => {
+        const result = await get<{ schedules?: unknown[] }>(
+          `/workers/scripts/${id}/schedules`,
+          token,
+          fetcher,
+        );
+        requireValue(Array.isArray(result?.schedules), 'cron-inventory');
+        return result.schedules.length;
+      }),
+    );
+    for (const count of counts) total += count;
+  }
+  return total;
 }
 
 type StorageRow = {

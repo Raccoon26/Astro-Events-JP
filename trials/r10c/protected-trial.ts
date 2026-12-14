@@ -48,21 +48,29 @@ async function trialTableNames(db: D1Database) {
     .prepare(`SELECT name FROM sqlite_schema
       WHERE type='table' AND name NOT IN('_cf_KV','sqlite_sequence')`)
     .all<{ name: string }>();
-  const inventory = tables.results.map(({ name }) => name);
+  let inventory = tables.results.map(({ name }) => name);
   const probeTables = [
-    'r10c_closeout_probe_control',
-    'r10c_closeout_probe_ticks',
+    ['r10c_closeout_probe_control', 'r10c_closeout_probe_ticks'],
+    [
+      'r10c_meter_probe_control',
+      'r10c_meter_probe_slots',
+      'r10c_meter_probe_ticks',
+      'r10c_meter_probe_receipts',
+    ],
   ];
-  if (!probeTables.some((table) => inventory.includes(table))) return inventory;
-  if (!probeTables.every((table) => inventory.includes(table)))
-    throw Error('ARCHIVE_SCHEMA_MISMATCH');
-  const terminal = await db
-    .prepare(`SELECT 1 FROM r10c_closeout_probe_control
+  for (const group of probeTables) {
+    if (!group.some((table) => inventory.includes(table))) continue;
+    if (!group.every((table) => inventory.includes(table)))
+      throw Error('ARCHIVE_SCHEMA_MISMATCH');
+    const terminal = await db
+      .prepare(`SELECT 1 FROM ${group[0]}
       WHERE id=1 AND stopped=1 AND stopped_at IS NOT NULL
         AND shutdown_verified_at IS NOT NULL`)
-    .first();
-  if (!terminal) throw Error('DIAGNOSTIC_NOT_CLOSED');
-  return inventory.filter((table) => !probeTables.includes(table));
+      .first();
+    if (!terminal) throw Error('DIAGNOSTIC_NOT_CLOSED');
+    inventory = inventory.filter((table) => !group.includes(table));
+  }
+  return inventory;
 }
 
 function requireTableInventory(

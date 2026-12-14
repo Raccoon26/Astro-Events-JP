@@ -25,6 +25,18 @@ type Input = {
 
 const open =
   'stopped=0 AND stopped_at IS NULL AND opens_at=?1 AND expires_at>?2';
+const campaignMeter = {
+  control: 'r10c_campaign_control',
+  slots: 'r10c_campaign_slots',
+  ticks: 'r10c_supervisor_ticks',
+  receipt: 'r10c_supervisor_meter',
+};
+const probeMeter = {
+  control: 'r10c_meter_probe_control',
+  slots: 'r10c_meter_probe_slots',
+  ticks: 'r10c_meter_probe_ticks',
+  receipt: 'r10c_meter_probe_receipts',
+};
 
 async function profile(
   input: Input,
@@ -32,14 +44,15 @@ async function profile(
   scheduledAt: number,
   slot: number,
   clock: () => number,
+  tables: typeof campaignMeter,
 ) {
   if (!input.readProfile) throw Error('PROFILE_NOT_CONFIGURED');
   const started = clock();
   const permit = await input.db
-    .prepare(`INSERT OR IGNORE INTO r10c_supervisor_meter
+    .prepare(`INSERT OR IGNORE INTO ${tables.receipt}
     (slot,generation,account,started_at,profile_started_at)
-    SELECT s.at,c.opens_at,?4,0,?2 FROM r10c_campaign_control c
-    JOIN r10c_campaign_slots s ON s.at=?3 WHERE c.id=1 AND ${open}
+    SELECT s.at,c.opens_at,?4,0,?2 FROM ${tables.control} c
+    JOIN ${tables.slots} s ON s.at=?3 WHERE c.id=1 AND ${open}
     AND c.opens_at<=?2 AND s.claimed_at IS NULL AND s.supervised_at IS NULL
     RETURNING slot`)
     .bind(generation, started, slot, planEvidence.accountId)
@@ -55,10 +68,10 @@ async function profile(
   )
     throw Error('PROFILE_EXPIRED');
   const result = await input.db
-    .prepare(`UPDATE r10c_supervisor_meter SET profile_at=?5,profile_payload=?6
+    .prepare(`UPDATE ${tables.receipt} SET profile_at=?5,profile_payload=?6
     WHERE generation=?1 AND profile_started_at=?2 AND slot=?3 AND account=?4
       AND started_at=0 AND profile_at IS NULL
-      AND EXISTS(SELECT 1 FROM r10c_campaign_control WHERE id=1
+      AND EXISTS(SELECT 1 FROM ${tables.control} WHERE id=1
         AND stopped=0 AND stopped_at IS NULL AND opens_at=?1 AND expires_at>?5)`)
     .bind(
       generation,
@@ -78,15 +91,16 @@ async function meter(
   scheduledAt: number,
   slot: number,
   clock: () => number,
+  tables: typeof campaignMeter,
 ) {
   const startedAt = clock();
   const permit = input.readProfile
     ? await input.db
-        .prepare(`UPDATE r10c_supervisor_meter SET started_at=?2
+        .prepare(`UPDATE ${tables.receipt} SET started_at=?2
       WHERE generation=?1 AND slot=?3 AND account=?4 AND started_at=0
         AND profile_at IS NOT NULL AND profile_at<?2
-        AND EXISTS(SELECT 1 FROM r10c_campaign_control WHERE id=1 AND ${open})
-        AND EXISTS(SELECT 1 FROM r10c_campaign_slots WHERE at=?3 AND claimed_at IS NULL AND supervised_at IS NULL)
+        AND EXISTS(SELECT 1 FROM ${tables.control} WHERE id=1 AND ${open})
+        AND EXISTS(SELECT 1 FROM ${tables.slots} WHERE at=?3 AND claimed_at IS NULL AND supervised_at IS NULL)
       RETURNING slot, profile_started_at, profile_at, profile_payload`)
         .bind(generation, startedAt, slot, planEvidence.accountId)
         .first<{
@@ -153,9 +167,9 @@ async function meter(
   )
     throw Error('METER_EXPIRED');
   const result = await input.db
-    .prepare(`UPDATE r10c_supervisor_meter SET recorded_at=?5,payload=?6
+    .prepare(`UPDATE ${tables.receipt} SET recorded_at=?5,payload=?6
     WHERE slot=?3 AND generation=?1 AND account=?4 AND started_at=?2 AND recorded_at IS NULL
-    AND EXISTS(SELECT 1 FROM r10c_campaign_control WHERE id=1
+    AND EXISTS(SELECT 1 FROM ${tables.control} WHERE id=1
       AND stopped=0 AND stopped_at IS NULL AND opens_at=?1 AND expires_at>?5)`)
     .bind(
       generation,
@@ -290,12 +304,13 @@ export async function superviseStagedTick(
     return 'ignored';
   // At most three minute-aligned rows can fall in the inclusive arrival window.
   // Count ambiguous matches before checking the current time, just as at preparation.
+  const tables = input.meterProbe ? probeMeter : campaignMeter;
   const controlTable = input.closeoutProbe
     ? 'r10c_closeout_probe_control'
-    : 'r10c_campaign_control';
+    : tables.control;
   const tickTable = input.closeoutProbe
     ? 'r10c_closeout_probe_ticks'
-    : 'r10c_supervisor_ticks';
+    : tables.ticks;
   const { results } = await input.db
     .prepare(`SELECT t.at,t.slot,t.phase,c.expires_at,c.stopped,c.stopped_at,c.closeout_at
     FROM ${controlTable} c JOIN ${tickTable} t
@@ -335,16 +350,17 @@ export async function superviseStagedTick(
   if (now >= control.expires_at || tick.phase === 'stop') {
     if (now < control.expires_at && at !== control.closeout_at)
       return 'ignored';
+    if (input.meterProbe) return 'ignored';
     await stopCampaign(input.db, clock());
     return 'stopped';
   }
   try {
     if (tick.phase === 'profile')
-      return (await profile(input, generation, at, tick.slot, clock))
+      return (await profile(input, generation, at, tick.slot, clock, tables))
         ? 'profiled'
         : 'ignored';
     if (tick.phase === 'meter')
-      return (await meter(input, generation, at, tick.slot, clock))
+      return (await meter(input, generation, at, tick.slot, clock, tables))
         ? 'metered'
         : 'ignored';
     if (tick.phase === 'claim')
@@ -377,7 +393,13 @@ export async function superviseStagedTick(
     await sealClosedCampaign(input.db, clock());
     return 'settled';
   } catch {
-    await stopCampaign(input.db, clock());
+    if (input.meterProbe) {
+      await input.db
+        .prepare(`UPDATE ${tables.control} SET stopped=1, stopped_at=?
+          WHERE id=1 AND opens_at=? AND stopped_at IS NULL`)
+        .bind(clock(), generation)
+        .run();
+    } else await stopCampaign(input.db, clock());
     return 'stopped';
   }
 }

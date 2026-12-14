@@ -612,6 +612,20 @@ async function staged({
     .prepare('UPDATE r10c_campaign_control SET stopped=0 WHERE id=1')
     .run();
   const readAccount = vi.fn(async () => usage(time));
+  if (meterProbe) {
+    await db.batch(
+      [
+        'CREATE TABLE r10c_meter_probe_control AS SELECT * FROM r10c_campaign_control',
+        'CREATE TABLE r10c_meter_probe_slots(at INTEGER PRIMARY KEY, claimed_at INTEGER, supervised_at INTEGER)',
+        'INSERT INTO r10c_meter_probe_slots SELECT at,claimed_at,supervised_at FROM r10c_campaign_slots',
+        'CREATE TABLE r10c_meter_probe_ticks AS SELECT * FROM r10c_supervisor_ticks',
+        supervisorMeterSchema
+          .replace('r10c_supervisor_meter', 'r10c_meter_probe_receipts')
+          .replace('r10c_campaign_slots', 'r10c_meter_probe_slots'),
+        'UPDATE r10c_campaign_control SET stopped=1, stopped_at=opens_at',
+      ].map((sql) => db.prepare(sql)),
+    );
+  }
   const readProfile = vi.fn(async () => ({
     plan: 'free',
     cron: 2,
@@ -698,6 +712,16 @@ it('runs only the two metering calls even when a sealed claim or shutdown tick i
   expect(s.readAccount).toHaveBeenCalledTimes(1);
   expect(s.shutdown).not.toHaveBeenCalled();
   expect(s.h.pending).toHaveLength(0);
+  expect(
+    await db
+      .prepare('SELECT stopped_at FROM r10c_campaign_control WHERE id=1')
+      .first('stopped_at'),
+  ).toBe(start);
+  expect(
+    await db
+      .prepare('SELECT count(*) AS n FROM r10c_supervisor_meter')
+      .first('n'),
+  ).toBe(0);
   expect(
     await db
       .prepare('SELECT claimed_at FROM r10c_campaign_slots WHERE at=?')

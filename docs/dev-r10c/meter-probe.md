@@ -10,6 +10,10 @@
 4. 격리 세대를 정지시키고 운영자 관리 API로 두 Cron을 해제한 뒤 재조회한다. 시험 전 기준 버전을 복원하고 읽기 자격이 포함된 후보 버전을 기존 절차에 따라 정리한다. 원장을 확인해 선점·외부 효과 0건을 기록한다. 물리적 자원 정리는 계측 CPU와 별도로 기록한다.
 5. 이 진단을 통과하면 기존 승인 범위의 동일 후보 3슬롯 Pilot을 준비한다. 같은 운영 후보의 연속 3회 성공과 최종 안전 정지 확인 뒤 30회 안정성 단계에 진입한다. 기존 PC 독립 실행 증거를 적용한다.
 
+2026-12-14 계정 전체의 활성 Cron 수는 스크립트별 공식 일정 API에서 배열 길이만 합산한다. 프로젝트 외 Worker가 계정에 존재해도 집계 대상으로 포함하고 코드, 환경 설정, Secret이나 데이터를 조회하지 않는다. 활성 구성의 별도 계정 합계 API를 공식 문서에서 확인하지 못했다. 목록이 잘렸거나 일정 조회 한 건이 실패하면 보호 판단을 보류한다. 계정 목록은 슬롯 6분 전 구성 계측에서만 새로 읽는다. 당일 사용량 계측 및 선점은 기존 시간·세대·슬롯 검증을 거친 구성 영수증을 사용한다. 6개 동시 연결과 50개 외부 하위 요청 한도에 여유를 두기 위해 일정은 4개씩 읽고 한 호출에 최대 40 Worker의 목록을 검증한다. [Cloudflare 일정 API](https://developers.cloudflare.com/api/workers/scripts/schedules/) · [Workers 한도](https://developers.cloudflare.com/workers/platform/limits/)
+
+운영자 OAuth 만료 시 기존 Wrangler 세션으로 갱신한다. 지정 계정과 정확한 격리 DB 바인딩만 담은 설정으로 읽기 전용 `d1 info`를 실행한다. 계정 계측용 자격에는 D1 SQL 접근을 추가하지 않는다. 런타임은 기존 격리 D1 바인딩을 사용한다. 무수집 진단은 기존 수집 원장 변경이나 테이블 전체 보존 비용 없이, 같은 격리 DB에서 전용 계측 행·영수증에만 기록한다. 종료가 확인된 진단 기록은 이후 수집 감사와 함께 보존한다.
+
 ## 당일 usage 호출의 비용 확인
 
 네 Analytics SQL 호출은 Workers invocation, D1 queries, Queue operations, D1 storage의 서로 다른 데이터셋을 읽는다. 현재 SQL API는 질의당 한 데이터셋으로 제한하며 JOIN 및 UNION을 지원하지 않는다. 같은 데이터셋의 수치는 한 번의 조회에 이미 집계한다. 공식 호출 CPU는 아직 미측정이다. 먼저 usage 호출을 실행해 프로필과 분리된 값을 확인한다. 10ms를 넘으면 전체 Pilot을 반복하지 않고 응답 처리 및 계측 근거를 검토한 뒤 저빈도 저장량 확인과 높은 빈도의 당일 집계를 독립 호출로 분리할지 판단한다. [Cloudflare Analytics SQL 문법](https://developers.cloudflare.com/analytics/sql-api/sql-reference/)
