@@ -123,7 +123,7 @@ export async function rotateProtectedPilot(
   if (
     ![opensAt, stoppedAt, verifiedAt].every(Number.isSafeInteger) ||
     opensAt <= 0 ||
-    stoppedAt < opensAt ||
+    stoppedAt <= 0 ||
     verifiedAt < stoppedAt ||
     next.opensAt <= verifiedAt ||
     !next.personalPilot ||
@@ -187,7 +187,8 @@ export async function rotateProtectedPilot(
   const record = db
     .prepare(`INSERT INTO ${retired}(generation,successor,cumulative,claimed,settled)
     SELECT CASE WHEN c.opens_at=?2 AND c.stopped=1 AND c.stopped_at=?3
-      AND c.shutdown_verified_at=?4 AND c.expires_at<=?1
+      AND c.shutdown_verified_at=?4
+      AND ((c.stopped_at>=c.opens_at AND c.expires_at<=?1) OR (c.stopped_at<c.opens_at AND claimed=0))
       AND EXISTS(SELECT 1 FROM r10br2_control WHERE id=1 AND stopped=1)
       AND ${tableBounds} AND former + claimed=CAST(?5 AS INTEGER) THEN c.opens_at END,
       ?1, former + claimed, claimed, settled

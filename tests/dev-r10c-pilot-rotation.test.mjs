@@ -196,6 +196,30 @@ it('archives exact prior payloads and rotates later batches with fixed tables an
       )
       .first('total'),
   ).toBe(2);
+  const cancelled = second.manifest.opensAt - minute;
+  await db
+    .prepare(
+      'UPDATE r10c_campaign_control SET stopped_at=?,shutdown_verified_at=?',
+    )
+    .bind(cancelled, cancelled + 1)
+    .run();
+  const third = planAt(second.manifest.opensAt + 50 * minute, 6, 'usage');
+  await rotateProtectedPilot(db, {
+    previous: {
+      opensAt: second.manifest.opensAt,
+      stoppedAt: cancelled,
+      verifiedAt: cancelled + 1,
+    },
+    next: third.manifest,
+    crons: third.crons,
+  });
+  expect(
+    await db
+      .prepare(
+        'SELECT cumulative,claimed FROM r10c_retired_pilot ORDER BY generation DESC LIMIT 1',
+      )
+      .first(),
+  ).toEqual({ cumulative: 6, claimed: 0 });
 }, 15_000);
 
 it('rolls back the full bootstrap if the terminal receipt or cumulative attempt count is wrong', async () => {
