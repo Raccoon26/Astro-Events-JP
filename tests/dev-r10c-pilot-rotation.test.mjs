@@ -1,6 +1,9 @@
 import { convertV4MiniflareOptions, Miniflare } from 'miniflare';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { rotateProtectedPilot } from '../trials/r10c/pilot-rotation';
+import {
+  prepareProtectedStability,
+  rotateProtectedPilot,
+} from '../trials/r10c/pilot-rotation';
 import {
   initializeProtectedTrial,
   protectedTrialConsumer,
@@ -251,3 +254,103 @@ it('rolls back the full bootstrap if the terminal receipt or cumulative attempt 
     db.prepare('DELETE FROM r10c_supervisor_ticks').run(),
   ).rejects.toThrow('sealed schedule');
 }, 15_000);
+
+it('opens one 30-slot stability window only after three signed and settled Pilot results', async () => {
+  const original = await close(start, 1);
+  const pilot = planAt(start + 90 * minute, 5, 'usage');
+  await rotateProtectedPilot(db, {
+    previous: original,
+    next: pilot.manifest,
+    crons: pilot.crons,
+    legacyGenerations: legacy,
+  });
+  await db.prepare('UPDATE r10c_campaign_control SET stopped=0').run();
+  await db.batch(
+    pilot.manifest.slots.flatMap(({ at }, i) => {
+      const capture = `capture-${i}`;
+      return [
+        db
+          .prepare('UPDATE r10c_campaign_slots SET claimed_at=at+1 WHERE at=?')
+          .bind(at),
+        db
+          .prepare(
+            'INSERT INTO r10br2_slots(ordinal,scheduled_at,started_at) VALUES(?,?,?)',
+          )
+          .bind(i + 1, at, at + 1),
+        db
+          .prepare('INSERT INTO r10br4_quarantine VALUES(?,?,1)')
+          .bind(capture, '{}'),
+        db
+          .prepare(
+            "INSERT INTO r10br4_result(slot,result,completed_at,capture_id) VALUES(?,'signed-quarantine',?,?)",
+          )
+          .bind(at, at + 10, capture),
+      ];
+    }),
+  );
+  await db
+    .prepare(
+      'UPDATE r10c_campaign_slots SET settled_at=at+3*60000 WHERE ordinal<3',
+    )
+    .run();
+  const previous = await close(pilot.manifest.opensAt, 3);
+  const opensAt = start + 180 * minute;
+  const slots = Array.from({ length: 30 }, (_, i) => ({
+    at: opensAt + (12 + i * 18) * minute,
+    variant: 'r10c',
+  }));
+  const closeoutAt = opensAt + 540 * minute;
+  const next = {
+    opensAt,
+    closeoutAt,
+    expiresAt: closeoutAt + 3 * minute,
+    slots,
+    builds: pilot.manifest.builds,
+  };
+  const crons = Object.fromEntries(
+    supervisorTicks(
+      slots.map(({ at }) => at),
+      opensAt,
+      closeoutAt,
+      next.expiresAt,
+      'usage',
+    ).map(({ at }) => [at, '0 0 * * *']),
+  );
+  const request = { previous, next, crons, completedPilotAttempts: 8 };
+  await expect(prepareProtectedStability(db, request)).rejects.toThrow();
+  expect(
+    await db
+      .prepare(
+        "SELECT name FROM sqlite_schema WHERE name='r10c_stability_prepared'",
+      )
+      .first(),
+  ).toBeNull();
+  await db
+    .prepare(
+      'UPDATE r10c_campaign_slots SET settled_at=at+3*60000 WHERE ordinal=3',
+    )
+    .run();
+  await prepareProtectedStability(db, request);
+  expect(
+    await db
+      .prepare('SELECT slot_count FROM r10c_stability_prepared')
+      .first('slot_count'),
+  ).toBe(30);
+  expect(
+    await db
+      .prepare(
+        'SELECT cumulative FROM r10c_retired_pilot ORDER BY generation DESC LIMIT 1',
+      )
+      .first('cumulative'),
+  ).toBe(8);
+  expect(
+    await db
+      .prepare('SELECT stopped FROM r10c_campaign_control')
+      .first('stopped'),
+  ).toBe(1);
+  await expect(
+    db
+      .prepare("INSERT INTO r10c_supervisor_ticks VALUES(1,'a','meter',1)")
+      .run(),
+  ).rejects.toThrow('sealed schedule');
+}, 20_000);

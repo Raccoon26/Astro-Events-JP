@@ -4,6 +4,7 @@ import {
   usageReceiptSchema,
 } from './campaign';
 import { scheduleSeed } from './staged-schedule';
+import { trialCollectionMs } from './timing';
 
 // Child tables precede their parents so the reset preserves all foreign keys.
 // The evidence stores named columns, including the full signed and raw payloads.
@@ -30,16 +31,26 @@ const activeTables = {
 const retired = 'r10c_retired_pilot';
 const evidence = 'r10c_pilot_evidence';
 const prepared = 'r10c_pilot_prepared';
+const stabilityPrepared = 'r10c_stability_prepared';
+export const stabilitySlots = 30;
 const control = 'r10c_campaign_control';
 const slots = 'r10c_campaign_slots';
 const ticks = 'r10c_supervisor_ticks';
 
-export type PilotRotation = {
+type RotationScope = {
   previous: { opensAt: number; stoppedAt: number; verifiedAt: number };
-  next: CampaignManifest & { personalPilot: true; closeoutAt: number };
   crons: Readonly<Record<string, string>>;
+};
+
+export type PilotRotation = RotationScope & {
+  next: CampaignManifest & { personalPilot: true; closeoutAt: number };
   /** Supply the known historic archive names once, and verify them against D1. */
   legacyGenerations?: readonly number[];
+};
+
+export type StabilityRotation = RotationScope & {
+  next: CampaignManifest & { personalPilot?: false; closeoutAt: number };
+  completedPilotAttempts: number;
 };
 
 async function bootstrapPilotHistory(db: D1Database, previous: number) {
@@ -118,7 +129,39 @@ export async function rotateProtectedPilot(
   db: D1Database,
   plan: PilotRotation,
 ) {
-  const { previous, next, crons, legacyGenerations: legacy } = plan;
+  if (!plan.next.personalPilot) throw Error('INVALID_PILOT_MODE');
+  return rotateClosedPilot(
+    db,
+    plan,
+    plan.next.priorPilotCollections,
+    plan.legacyGenerations,
+  );
+}
+
+/** Install the first stability window only after three signed, settled Pilot slots. */
+export async function prepareProtectedStability(
+  db: D1Database,
+  plan: StabilityRotation,
+) {
+  if (
+    plan.next.personalPilot ||
+    plan.next.priorPilotCollections !== undefined ||
+    plan.next.slots.length !== stabilitySlots ||
+    plan.next.slots.some(({ variant }) => variant !== 'r10c') ||
+    !Number.isSafeInteger(plan.completedPilotAttempts)
+  )
+    throw Error('INVALID_STABILITY_MODE');
+  return rotateClosedPilot(db, plan, plan.completedPilotAttempts);
+}
+
+async function rotateClosedPilot(
+  db: D1Database,
+  plan: PilotRotation | StabilityRotation,
+  pilotAttempts: number,
+  legacy?: readonly number[],
+) {
+  const { previous, next, crons } = plan;
+  const stability = 'completedPilotAttempts' in plan;
   const { opensAt, stoppedAt, verifiedAt } = previous;
   if (
     ![opensAt, stoppedAt, verifiedAt].every(Number.isSafeInteger) ||
@@ -126,7 +169,6 @@ export async function rotateProtectedPilot(
     stoppedAt <= 0 ||
     verifiedAt < stoppedAt ||
     next.opensAt <= verifiedAt ||
-    !next.personalPilot ||
     (legacy &&
       (legacy.length < 1 ||
         legacy.length > 10 ||
@@ -190,7 +232,17 @@ export async function rotateProtectedPilot(
       AND c.shutdown_verified_at=?4
       AND ((c.stopped_at>=c.opens_at AND c.expires_at<=?1) OR (c.stopped_at<c.opens_at AND claimed=0))
       AND EXISTS(SELECT 1 FROM r10br2_control WHERE id=1 AND stopped=1)
-      AND ${tableBounds} AND former + claimed=CAST(?5 AS INTEGER) THEN c.opens_at END,
+      AND ${tableBounds} AND former + claimed=CAST(?5 AS INTEGER)
+      ${
+        stability
+          ? `AND claimed=3 AND settled=3 AND c.expires_at<=?1
+        AND (SELECT count(*) FROM ${slots} s JOIN r10br4_result r ON r.slot=s.at
+          JOIN r10br4_quarantine q ON q.capture_id=r.capture_id
+          WHERE s.variant='r10c' AND s.build=?6 AND s.claimed_at IS NOT NULL AND s.settled_at IS NOT NULL
+          AND r.result='signed-quarantine' AND r.completed_at BETWEEN s.claimed_at AND s.claimed_at+${trialCollectionMs})=3`
+          : ''
+      }
+      THEN c.opens_at END,
       ?1, former + claimed, claimed, settled
     FROM (SELECT (${formerCount}) AS former,
       (SELECT count(*) FROM (SELECT 1 FROM ${slots} WHERE claimed_at IS NOT NULL LIMIT 4)) AS claimed,
@@ -201,13 +253,33 @@ export async function rotateProtectedPilot(
       opensAt,
       stoppedAt,
       verifiedAt,
-      next.priorPilotCollections,
+      pilotAttempts,
+      ...(stability ? [next.builds.r10c] : []),
     );
 
   const bootstrap = legacy ? await bootstrapPilotHistory(db, opensAt) : null;
+  const stabilitySetup = stability
+    ? [
+        db.prepare(`CREATE TABLE ${stabilityPrepared} (
+      generation INTEGER NOT NULL PRIMARY KEY REFERENCES ${retired}(generation),
+      opens_at INTEGER NOT NULL UNIQUE, slot_count INTEGER NOT NULL CHECK(slot_count=${stabilitySlots})
+    ) WITHOUT ROWID`),
+        ...['UPDATE', 'DELETE'].map((operation) =>
+          db.prepare(`CREATE TRIGGER ${stabilityPrepared}_lock_${operation}
+      BEFORE ${operation} ON ${stabilityPrepared} BEGIN SELECT RAISE(ABORT,'retained stability schedule'); END`),
+        ),
+        db.prepare(`DROP TRIGGER ${ticks}_lock_insert`),
+        db.prepare(`CREATE TRIGGER ${ticks}_lock_insert BEFORE INSERT ON ${ticks}
+      WHEN NOT EXISTS(SELECT 1 FROM ${control} c WHERE c.id=1 AND c.stopped=1 AND c.stopped_at IS NULL
+        AND NOT EXISTS(SELECT 1 FROM ${prepared} p WHERE p.opens_at=c.opens_at)
+        AND NOT EXISTS(SELECT 1 FROM ${stabilityPrepared} s WHERE s.opens_at=c.opens_at))
+      BEGIN SELECT RAISE(ABORT,'sealed schedule'); END`),
+      ]
+    : [];
   const statements = [
     ...(bootstrap?.statements ?? []),
     record,
+    ...stabilitySetup,
     ...tables.map(([table, columns]) => {
       const pairs = columns
         .split(' ')
@@ -223,7 +295,7 @@ export async function rotateProtectedPilot(
     db.prepare('INSERT INTO r10br2_control(id,stopped) VALUES(1,1)'),
     schedule.insert,
     db
-      .prepare(`INSERT INTO ${prepared}(generation,opens_at,slot_count)
+      .prepare(`INSERT INTO ${stability ? stabilityPrepared : prepared}(generation,opens_at,slot_count)
       SELECT ?,?, CASE WHEN (SELECT count(*) FROM ${ticks})=CAST(? AS INTEGER) AND
         (SELECT count(*) FROM ${slots})=CAST(? AS INTEGER) THEN ? END`)
       .bind(
@@ -237,7 +309,7 @@ export async function rotateProtectedPilot(
   const results = await db.batch(statements);
   return {
     statements: results.length + Number(Boolean(legacy)),
-    ddl: bootstrap?.statements.length ?? 0,
+    ddl: (bootstrap?.statements.length ?? 0) + stabilitySetup.length,
     reads: results.reduce(
       (sum, { meta }) => sum + meta.rows_read,
       bootstrap?.meta.rows_read ?? 0,
