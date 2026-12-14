@@ -1,6 +1,6 @@
 import {
-  campaignSeed,
   type CampaignManifest,
+  campaignSeed,
   usageReceiptSchema,
 } from './campaign';
 import { scheduleSeed } from './staged-schedule';
