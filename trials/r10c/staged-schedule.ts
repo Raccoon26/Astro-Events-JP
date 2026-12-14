@@ -81,8 +81,7 @@ export function supervisorTicks(
   return ticks;
 }
 
-/** Prepare the private trial schedule before enabling its generation. */
-export async function installSchedule(
+export function scheduleSeed(
   db: D1Database,
   slots: readonly number[],
   generation: number,
@@ -107,16 +106,39 @@ export async function installSchedule(
     return [at, cron, phase, slot];
   });
   // As with campaign slots, one bound JSON value keeps setup within D1's parameter limit.
-  const statements = [
-    db.prepare(`CREATE TABLE r10c_supervisor_ticks (
-      at INTEGER PRIMARY KEY, cron TEXT NOT NULL, phase TEXT NOT NULL, slot INTEGER NOT NULL)`),
-    db
-      .prepare(`INSERT INTO r10c_supervisor_ticks(at,cron,phase,slot)
+  const insert = db
+    .prepare(`INSERT INTO r10c_supervisor_ticks(at,cron,phase,slot)
       SELECT json_extract(value,'$[0]'),
         CASE WHEN EXISTS(SELECT 1 FROM r10c_campaign_control WHERE id=1 AND opens_at=?2 AND closeout_at=?3
         AND expires_at=?4 AND stopped=1 AND stopped_at IS NULL) THEN json_extract(value,'$[1]') END,
         json_extract(value,'$[2]'),json_extract(value,'$[3]') FROM json_each(?1)`)
-      .bind(JSON.stringify(rows), generation, closeoutAt, expiresAt),
+    .bind(JSON.stringify(rows), generation, closeoutAt, expiresAt);
+  return { insert, count: rows.length };
+}
+
+/** Prepare the private trial schedule before enabling its generation. */
+export async function installSchedule(
+  db: D1Database,
+  slots: readonly number[],
+  generation: number,
+  closeoutAt: number,
+  expiresAt: number,
+  crons: Readonly<Record<string, string>>,
+  splitMeter: boolean | 'usage' = false,
+) {
+  const { insert, count } = scheduleSeed(
+    db,
+    slots,
+    generation,
+    closeoutAt,
+    expiresAt,
+    crons,
+    splitMeter,
+  );
+  const statements = [
+    db.prepare(`CREATE TABLE r10c_supervisor_ticks (
+      at INTEGER PRIMARY KEY, cron TEXT NOT NULL, phase TEXT NOT NULL, slot INTEGER NOT NULL)`),
+    insert,
   ];
   for (const operation of ['UPDATE', 'DELETE', 'INSERT']) {
     statements.push(
@@ -125,6 +147,5 @@ export async function installSchedule(
     );
   }
   const results = await db.batch(statements);
-  if (results[1]?.meta.changes !== rows.length)
-    throw Error('SCHEDULE_NOT_INSTALLED');
+  if (results[1]?.meta.changes !== count) throw Error('SCHEDULE_NOT_INSTALLED');
 }

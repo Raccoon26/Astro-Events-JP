@@ -1,0 +1,229 @@
+import { convertV4MiniflareOptions, Miniflare } from 'miniflare';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { rotateProtectedPilot } from '../trials/r10c/pilot-rotation';
+import {
+  initializeProtectedTrial,
+  protectedTrialConsumer,
+} from '../trials/r10c/protected-trial';
+import { supervisorTicks } from '../trials/r10c/staged-schedule';
+
+const minute = 60_000;
+const start = Date.parse('2026-12-14T04:00:00Z');
+const legacy = [start - 90 * minute, start - 60 * minute];
+let mf;
+let db;
+
+function planAt(at, priorPilotCollections, splitMeter) {
+  const slots = [12, 30, 48].map((offset) => ({
+    at: at + offset * minute,
+    variant: 'r10c',
+  }));
+  const closeoutAt = at + 54 * minute;
+  const expiresAt = at + 57 * minute;
+  const manifest = {
+    opensAt: at,
+    expiresAt,
+    closeoutAt,
+    slots,
+    builds: { br6: 'a'.repeat(64), r10c: 'b'.repeat(64) },
+    ...(priorPilotCollections
+      ? { personalPilot: true, priorPilotCollections }
+      : {}),
+  };
+  const crons = Object.fromEntries(
+    supervisorTicks(
+      slots.map((item) => item.at),
+      at,
+      closeoutAt,
+      expiresAt,
+      splitMeter,
+    ).map(({ at: tick }) => [tick, '0 0 * * *']),
+  );
+  return { manifest, crons };
+}
+
+async function close(at, claims) {
+  const stoppedAt = at + 58 * minute;
+  const verifiedAt = stoppedAt + minute;
+  await db.batch([
+    db
+      .prepare(
+        'UPDATE r10c_campaign_slots SET claimed_at=at+1 WHERE ordinal<=?',
+      )
+      .bind(claims),
+    db
+      .prepare(
+        'UPDATE r10c_campaign_control SET stopped=1,stopped_at=?,shutdown_verified_at=?',
+      )
+      .bind(stoppedAt, verifiedAt),
+  ]);
+  return { opensAt: at, stoppedAt, verifiedAt };
+}
+
+beforeEach(async () => {
+  mf = new Miniflare(
+    convertV4MiniflareOptions({
+      modules: true,
+      host: '127.0.0.1',
+      port: 0,
+      compatibilityDate: '2026-11-11',
+      script:
+        'export default { fetch() { return new Response(null, {status: 404}); } };',
+      d1Databases: ['TRIAL'],
+    }),
+  );
+  db = await mf.getD1Database('TRIAL');
+  const old = planAt(start, 0, true);
+  await initializeProtectedTrial(db, {
+    ...old.manifest,
+    splitMeter: true,
+    stagedCrons: old.crons,
+  });
+  for (const time of legacy)
+    await db.batch([
+      db
+        .prepare(`CREATE TABLE archive_${time}_r10c_campaign_control AS SELECT id,
+      ? AS opens_at,? AS expires_at,1 AS stopped,? AS stopped_at,? AS shutdown_verified_at
+      FROM r10c_campaign_control`)
+        .bind(time, time + 1, time + 2, time + 3),
+      db.prepare(`CREATE TABLE archive_${time}_r10c_campaign_slots AS SELECT at+1 AS claimed_at
+      FROM r10c_campaign_slots WHERE ordinal<=2`),
+    ]);
+  await db
+    .prepare('INSERT INTO r10br4_quarantine VALUES(?,?,?)')
+    .bind('evidence', '{"signed":"raw"}', 1)
+    .run();
+}, 15_000);
+
+afterEach(async () => mf.dispose(), 15_000);
+
+it('archives exact prior payloads and rotates later batches with fixed tables and a verified cumulative count', async () => {
+  const previous = await close(start, 1);
+  const first = planAt(start + 90 * minute, 5, 'usage');
+  const costs = await rotateProtectedPilot(db, {
+    previous,
+    next: first.manifest,
+    crons: first.crons,
+    legacyGenerations: legacy,
+  });
+  expect(costs).toMatchObject({ ddl: 17, statements: expect.any(Number) });
+  const row = await db
+    .prepare(
+      "SELECT value FROM r10c_pilot_evidence WHERE generation=? AND source='r10br4_quarantine'",
+    )
+    .bind(start)
+    .first('value');
+  expect(JSON.parse(row)).toEqual({
+    capture_id: 'evidence',
+    signed_body: '{"signed":"raw"}',
+    parsed_items: 1,
+  });
+  expect(
+    await db
+      .prepare('SELECT count(*) AS total FROM r10br4_quarantine')
+      .first('total'),
+  ).toBe(0);
+  expect(
+    await db
+      .prepare('SELECT cumulative FROM r10c_retired_pilot WHERE generation=?')
+      .bind(start)
+      .first('cumulative'),
+  ).toBe(5);
+  expect(
+    await db.prepare('SELECT stopped_at FROM r10c_campaign_control').first(),
+  ).toEqual({ stopped_at: null });
+  await expect(
+    db.prepare('UPDATE r10c_campaign_control SET opens_at=?').bind(start).run(),
+  ).rejects.toThrow('terminal pilot control');
+  const denied = vi.fn();
+  const consume = protectedTrialConsumer(
+    { resolve: denied, fetch: denied },
+    () => first.manifest.slots[0].at,
+  );
+  await consume(
+    {
+      messages: [
+        {
+          body: {
+            slot: start + 12 * minute,
+            generation: start + 12 * minute + 1,
+            phase: 0,
+          },
+        },
+      ],
+    },
+    { TRIAL_DB: db, TRIAL_QUEUE: { send: denied } },
+    {},
+  );
+  expect(denied).not.toHaveBeenCalled();
+  await expect(
+    db.prepare('DELETE FROM r10c_pilot_evidence').run(),
+  ).rejects.toThrow('retained pilot evidence');
+  await expect(
+    db
+      .prepare("INSERT INTO r10c_supervisor_ticks VALUES(1,'a','meter',1)")
+      .run(),
+  ).rejects.toThrow('sealed schedule');
+
+  const second = planAt(start + 180 * minute, 6, 'usage');
+  const firstClosed = await close(first.manifest.opensAt, 1);
+  await expect(
+    db
+      .prepare('UPDATE r10c_campaign_control SET stopped=0,stopped_at=NULL')
+      .run(),
+  ).rejects.toThrow('terminal pilot control');
+  const again = await rotateProtectedPilot(db, {
+    previous: firstClosed,
+    next: second.manifest,
+    crons: second.crons,
+  });
+  expect(again).toMatchObject({ ddl: 0, statements: 30 });
+  expect(
+    await db
+      .prepare('SELECT cumulative FROM r10c_retired_pilot ORDER BY generation')
+      .all(),
+  ).toMatchObject({ results: [{ cumulative: 5 }, { cumulative: 6 }] });
+  expect(
+    await db
+      .prepare('SELECT claimed_at FROM r10c_campaign_slots WHERE at=?')
+      .bind(first.manifest.slots[0].at)
+      .first(),
+  ).toBeNull();
+  expect(
+    await db
+      .prepare(
+        `SELECT count(*) AS total FROM archive_${legacy[0]}_r10c_campaign_slots`,
+      )
+      .first('total'),
+  ).toBe(2);
+}, 15_000);
+
+it('rolls back the full bootstrap if the terminal receipt or cumulative attempt count is wrong', async () => {
+  const previous = await close(start, 1);
+  const first = planAt(start + 90 * minute, 4, 'usage');
+  const request = {
+    previous,
+    next: first.manifest,
+    crons: first.crons,
+    legacyGenerations: legacy,
+  };
+  await expect(rotateProtectedPilot(db, request)).rejects.toThrow();
+  expect(
+    await db
+      .prepare("SELECT name FROM sqlite_schema WHERE name='r10c_retired_pilot'")
+      .first(),
+  ).toBeNull();
+  expect(
+    await db
+      .prepare('SELECT opens_at,stopped,stopped_at FROM r10c_campaign_control')
+      .first(),
+  ).toEqual({ opens_at: start, stopped: 1, stopped_at: previous.stoppedAt });
+  expect(
+    await db
+      .prepare('SELECT count(*) AS total FROM r10br4_quarantine')
+      .first('total'),
+  ).toBe(1);
+  await expect(
+    db.prepare('DELETE FROM r10c_supervisor_ticks').run(),
+  ).rejects.toThrow('sealed schedule');
+}, 15_000);

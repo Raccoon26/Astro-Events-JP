@@ -87,11 +87,7 @@ function count(value: number) {
   return Number.isSafeInteger(value) && value >= 0;
 }
 
-/** Call on a fresh, exclusively owned trial database; no production bindings. */
-export async function initializeCampaign(
-  db: D1Database,
-  manifest: CampaignManifest,
-) {
+export function campaignSeed(db: D1Database, manifest: CampaignManifest) {
   const { opensAt, expiresAt, closeoutAt, builds, slots } = manifest;
   const prior = manifest.priorPilotCollections ?? 0;
   const validPilot = manifest.personalPilot
@@ -153,8 +149,7 @@ export async function initializeCampaign(
 
   // Remain stopped until an operator separately verifies the provisioned
   // account, bindings, module bytes, schedule and evidence collector.
-  await db.batch([
-    ...campaignSchema.map((sql) => db.prepare(sql)),
+  return [
     db
       .prepare(`INSERT INTO r10c_campaign_control(id,opens_at,expires_at,stopped,closeout_at)
         VALUES(1,?,?,1,?)`)
@@ -166,6 +161,17 @@ export async function initializeCampaign(
       json_extract(value,'$.variant'),json_extract(value,'$.build')
       FROM json_each(?)`)
       .bind(JSON.stringify(rows)),
+  ];
+}
+
+/** Call on a fresh, exclusively owned trial database; no production bindings. */
+export async function initializeCampaign(
+  db: D1Database,
+  manifest: CampaignManifest,
+) {
+  await db.batch([
+    ...campaignSchema.map((sql) => db.prepare(sql)),
+    ...campaignSeed(db, manifest),
   ]);
 }
 
