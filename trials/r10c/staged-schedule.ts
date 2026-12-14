@@ -1,11 +1,23 @@
 import { maxCampaignSlots } from './campaign';
-import { trialMinuteMs, trialStartDelayMs } from './timing';
+import {
+  controlTickMs,
+  splitProfileOffset,
+  trialMinuteMs,
+  trialStartDelayMs,
+  usageOffsets,
+} from './timing';
 
-const offset = 3 * trialMinuteMs;
+const offset = controlTickMs;
 const dayMs = 1440 * trialMinuteMs;
 type Tick = Readonly<{
   at: number;
-  phase: 'profile' | 'meter' | 'claim' | 'settle' | 'stop';
+  phase:
+    | 'profile'
+    | 'meter'
+    | keyof typeof usageOffsets
+    | 'claim'
+    | 'settle'
+    | 'stop';
   slot: number;
 }>;
 /** Start-to-start spacing ensures that official event windows remain disjoint. */
@@ -14,7 +26,7 @@ export function supervisorTicks(
   opensAt: number,
   closeoutAt: number,
   expiresAt: number,
-  splitMeter = false,
+  splitMeter: boolean | 'usage' = false,
 ) {
   if (
     !slots.length ||
@@ -25,20 +37,25 @@ export function supervisorTicks(
   )
     throw Error('INVALID_SUPERVISOR_MANIFEST');
   const ticks: Tick[] = [];
+  const firstOffset =
+    splitMeter === 'usage' ? splitProfileOffset : (splitMeter ? 2 : 1) * offset;
   let earliest = opensAt;
   for (const slot of slots) {
     if (
       !Number.isSafeInteger(slot) ||
       slot % trialMinuteMs !== 0 ||
-      slot - (splitMeter ? 2 : 1) * offset < earliest ||
-      Math.floor((slot - (splitMeter ? 2 : 1) * offset) / dayMs) !==
+      slot - firstOffset < earliest ||
+      Math.floor((slot - firstOffset) / dayMs) !==
         Math.floor((slot + offset + trialStartDelayMs) / dayMs)
     )
       throw Error('INVALID_SUPERVISOR_SLOT');
     if (splitMeter)
-      ticks.push({ at: slot - 2 * offset, phase: 'profile', slot });
+      ticks.push({ at: slot - firstOffset, phase: 'profile', slot });
+    if (splitMeter === 'usage') {
+      for (const phase of ['traffic', 'queue', 'd1'] as const)
+        ticks.push({ at: slot - usageOffsets[phase], phase, slot });
+    } else ticks.push({ at: slot - offset, phase: 'meter', slot });
     ticks.push(
-      { at: slot - offset, phase: 'meter', slot },
       { at: slot, phase: 'claim', slot },
       { at: slot + offset, phase: 'settle', slot },
     );
@@ -72,7 +89,7 @@ export async function installSchedule(
   closeoutAt: number,
   expiresAt: number,
   crons: Readonly<Record<string, string>>,
-  splitMeter = false,
+  splitMeter: boolean | 'usage' = false,
 ) {
   const ticks = supervisorTicks(
     slots,

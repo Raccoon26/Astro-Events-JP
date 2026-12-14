@@ -4,6 +4,7 @@ import type { AccountProfile } from './account-meter';
 import { type AccountReading, stopCampaign } from './campaign';
 import type { InvocationVersions } from './invocations';
 import { trialMinuteMs, trialStartDelayMs } from './timing';
+import type { UsageEvidence, UsagePhase, UsageReader } from './usage-receipts';
 
 const offset = 3 * trialMinuteMs;
 const dayMs = 24 * 60 * trialMinuteMs;
@@ -14,9 +15,10 @@ type Input = {
   queue?: NonNullable<TrialQueueEnv['TRIAL_QUEUE']>;
   analytics: Pick<AnalyticsSQLBinding, 'query'>;
   versions: Readonly<Record<'br6' | 'r10c', InvocationVersions>>;
-  readAccount(): Promise<
+  readAccount?(): Promise<
     AccountReading | Omit<AccountReading, 'plan' | 'cron'>
   >;
+  readUsage?: UsageReader;
   readProfile?(): Promise<AccountProfile>;
   shutdown(): Promise<'prepared' | 'verified' | 'unverified' | 'ineligible'>;
   closeoutProbe?: boolean;
@@ -36,6 +38,12 @@ const probeMeter = {
   slots: 'r10c_meter_probe_slots',
   ticks: 'r10c_meter_probe_ticks',
   receipt: 'r10c_meter_probe_receipts',
+};
+const usageProbe = {
+  control: 'r10c_usage_probe_control',
+  slots: 'r10c_usage_probe_slots',
+  ticks: 'r10c_usage_probe_ticks',
+  receipt: 'r10c_usage_probe_receipts',
 };
 
 async function profile(
@@ -93,6 +101,8 @@ async function meter(
   clock: () => number,
   tables: typeof campaignMeter,
 ) {
+  if (!input.readAccount || input.readUsage)
+    throw Error('LEGACY_METER_DISABLED');
   const startedAt = clock();
   const permit = input.readProfile
     ? await input.db
@@ -216,17 +226,58 @@ async function claim(
     .prepare(`UPDATE r10c_campaign_slots SET supervised_at=?2
       WHERE at=?3 AND supervised_at IS NULL AND claimed_at IS NULL
       AND EXISTS(SELECT 1 FROM r10c_campaign_control WHERE id=1 AND ${open})
-      RETURNING ordinal, (
+      RETURNING ordinal, ${
+        input.readUsage
+          ? `(
+        SELECT json_object('started_at',m.profile_started_at,'recorded_at',m.profile_at,
+          'reading',json(m.profile_payload),'previous_at',p.at,'previous_settled',p.settled_at,
+          'parts',(SELECT json_group_array(json_object('phase',u.phase,'started_at',u.started_at,
+            'recorded_at',u.recorded_at,'reading',json(u.payload))) FROM r10c_supervisor_usage u
+            WHERE u.generation=?1 AND u.slot=?3 AND u.account=?4 AND u.recorded_at IS NOT NULL))
+        FROM r10c_supervisor_meter m LEFT JOIN r10c_campaign_slots p
+          ON p.ordinal=r10c_campaign_slots.ordinal-1
+        WHERE m.generation=?1 AND m.slot=?3 AND m.account=?4 AND m.profile_at IS NOT NULL
+      )`
+          : `(
         SELECT json_object('started_at',m.started_at,'recorded_at',m.recorded_at,
           'reading',json(m.payload),'previous_at',p.at,'previous_settled',p.settled_at)
         FROM r10c_supervisor_meter m LEFT JOIN r10c_campaign_slots p
           ON p.ordinal=r10c_campaign_slots.ordinal-1
         WHERE m.generation=?1 AND m.slot=?3 AND m.account=?4 AND m.recorded_at IS NOT NULL
-      ) AS evidence`)
+      )`
+      } AS evidence`)
     .bind(generation, now, slot, planEvidence.accountId)
     .first<{ ordinal: number; evidence: string | null }>();
   if (!ready) return false;
   if (ready.evidence === null) throw Error('METER_MISSING');
+  if (input.readUsage) {
+    const receipt = JSON.parse(ready.evidence) as UsageEvidence & {
+      previous_at: number | null;
+      previous_settled: number | null;
+    };
+    const { combineUsageEvidence } = await import('./usage-receipts');
+    const { reading, ticks } = combineUsageEvidence(receipt, slot, now);
+    const { verifyControlInvocations, verifyControlInvocation } = await import(
+      './invocations'
+    );
+    const version = versions.r10c['astro-r10br2-trial'];
+    const [meterOk, predecessorOk] = await Promise.all([
+      verifyControlInvocations(analytics, version, ticks),
+      ready.ordinal === 1 ||
+        (receipt.previous_at !== null &&
+          receipt.previous_settled !== null &&
+          verifyControlInvocation(
+            analytics,
+            version,
+            receipt.previous_at + offset,
+            receipt.previous_settled,
+          )),
+    ]);
+    if (!meterOk || !predecessorOk || clock() - slot > trialStartDelayMs)
+      throw Error('CONTROL_EVIDENCE_UNAVAILABLE');
+    const { dispatchProtectedSlot } = await import('./dispatch');
+    return dispatchProtectedSlot(db, queue, slot, reading, clock, 'staged');
+  }
   const receipt: {
     started_at: number;
     recorded_at: number;
@@ -304,7 +355,11 @@ export async function superviseStagedTick(
     return 'ignored';
   // At most three minute-aligned rows can fall in the inclusive arrival window.
   // Count ambiguous matches before checking the current time, just as at preparation.
-  const tables = input.meterProbe ? probeMeter : campaignMeter;
+  const tables = input.meterProbe
+    ? input.readUsage
+      ? usageProbe
+      : probeMeter
+    : campaignMeter;
   const controlTable = input.closeoutProbe
     ? 'r10c_closeout_probe_control'
     : tables.control;
@@ -319,7 +374,7 @@ export async function superviseStagedTick(
     .all<{
       at: number;
       slot: number;
-      phase: 'profile' | 'claim' | 'meter' | 'settle' | 'stop';
+      phase: 'profile' | 'claim' | 'meter' | 'settle' | 'stop' | UsagePhase;
       expires_at: number;
       stopped: number;
       stopped_at: number | null;
@@ -330,6 +385,8 @@ export async function superviseStagedTick(
     return 'ignored';
   const at = tick.at;
   const control = tick;
+  const usagePhase =
+    tick.phase === 'traffic' || tick.phase === 'queue' || tick.phase === 'd1';
   if (
     input.closeoutProbe &&
     (tick.phase !== 'stop' ||
@@ -342,7 +399,9 @@ export async function superviseStagedTick(
   if (
     input.meterProbe &&
     (control.stopped_at !== null ||
-      (tick.phase !== 'profile' && tick.phase !== 'meter'))
+      (input.readUsage
+        ? !usagePhase
+        : tick.phase !== 'profile' && tick.phase !== 'meter'))
   )
     return 'ignored';
   if (control.stopped_at !== null) return input.shutdown();
@@ -355,6 +414,24 @@ export async function superviseStagedTick(
     return 'stopped';
   }
   try {
+    if (usagePhase) {
+      if (!input.readUsage) throw Error('USAGE_READER_MISSING');
+      const { writeUsageReceipt, usageTables, usageProbeTables } = await import(
+        './usage-receipts'
+      );
+      return (await writeUsageReceipt(
+        input.db,
+        input.meterProbe ? usageProbeTables : usageTables,
+        input.readUsage,
+        tick.phase as UsagePhase,
+        generation,
+        tick.slot,
+        at,
+        clock,
+      ))
+        ? 'metered'
+        : 'ignored';
+    }
     if (tick.phase === 'profile')
       return (await profile(input, generation, at, tick.slot, clock, tables))
         ? 'profiled'

@@ -66,9 +66,9 @@ export default {
         const { readTrialProfile } = await import('./account-meter');
         return readTrialProfile(scope, env);
       },
-      readAccount: async () => {
-        const { readTrialUsage } = await import('./account-meter');
-        return readTrialUsage(scope, env);
+      readUsage: async (phase) => {
+        const { readTrialUsagePart } = await import('./account-meter');
+        return readTrialUsagePart(phase, scope, env);
       },
       shutdown: async () => {
         if (!env.R10C_EDITOR) throw Error('SHUTDOWN_NOT_CONFIGURED');

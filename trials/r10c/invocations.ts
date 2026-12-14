@@ -109,11 +109,28 @@ export async function verifyControlInvocation(
   scheduledAt: number,
   recordedAt: number,
 ) {
+  return verifyControlInvocations(analytics, version, [
+    [scheduledAt, recordedAt],
+  ]);
+}
+
+/** The window includes only the fenced ticks that precede a single slot. */
+export async function verifyControlInvocations(
+  analytics: Pick<AnalyticsSQLBinding, 'query'>,
+  version: string,
+  ticks: readonly (readonly [number, number])[],
+) {
   if (
-    !metric(scheduledAt) ||
-    !metric(recordedAt) ||
-    recordedAt < scheduledAt ||
-    recordedAt - scheduledAt > trialStartDelayMs ||
+    ticks.length < 1 ||
+    ticks.length > 4 ||
+    ticks.some(
+      ([scheduledAt, recordedAt], index) =>
+        !metric(scheduledAt) ||
+        !metric(recordedAt) ||
+        recordedAt < scheduledAt ||
+        recordedAt - scheduledAt > trialStartDelayMs ||
+        (index > 0 && scheduledAt - ticks[index - 1]![0] <= trialStartDelayMs),
+    ) ||
     !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(version)
   )
     return false;
@@ -122,27 +139,33 @@ export async function verifyControlInvocation(
       cpuTimeUs,startupCpuTimeUs,sampleInterval FROM events.workersInvocations
       WHERE timestamp >= $start AND timestamp < $end
       AND scriptName='astro-r10br2-trial' AND invocationType='cron'
-      ORDER BY timestamp LIMIT 2`,
+      ORDER BY timestamp LIMIT ${ticks.length + 1}`,
     params: {
-      start: new Date(scheduledAt).toISOString(),
-      end: new Date(scheduledAt + trialStartDelayMs + 1000).toISOString(),
+      start: new Date(ticks[0]![0]).toISOString(),
+      end: new Date(
+        ticks[ticks.length - 1]![0] + trialStartDelayMs + 1000,
+      ).toISOString(),
     },
   });
-  const row = result?.data?.[0];
-  if (result?.rows !== 1 || result.data.length !== 1 || !row) return false;
-  const at = unixSecond(row.timestamp);
-  return (
-    at >= scheduledAt &&
-    at <= recordedAt &&
-    row.scriptName === 'astro-r10br2-trial' &&
-    row.scriptVersion === version &&
-    row.invocationType === 'cron' &&
-    row.status === 'success' &&
-    row.sampleInterval === 1 &&
-    metric(row.startupCpuTimeUs) &&
-    metric(row.cpuTimeUs) &&
-    row.cpuTimeUs <= 10_000
-  );
+  if (result?.rows !== ticks.length || result.data?.length !== ticks.length)
+    return false;
+  return ticks.every(([scheduledAt, recordedAt], index) => {
+    const row = result.data[index];
+    if (!row) return false;
+    const at = unixSecond(row.timestamp);
+    return (
+      at >= scheduledAt &&
+      at <= recordedAt &&
+      row.scriptName === 'astro-r10br2-trial' &&
+      row.scriptVersion === version &&
+      row.invocationType === 'cron' &&
+      row.status === 'success' &&
+      row.sampleInterval === 1 &&
+      metric(row.startupCpuTimeUs) &&
+      metric(row.cpuTimeUs) &&
+      row.cpuTimeUs <= 10_000
+    );
+  });
 }
 
 /** The caller supplies timestamps and build from the verified trial D1 receipt. */

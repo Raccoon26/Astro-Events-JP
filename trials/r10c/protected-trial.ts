@@ -18,6 +18,7 @@ import {
   maxCampaignSlots,
   personalPilotLimit,
   supervisorMeterSchema,
+  usageReceiptSchema,
 } from './campaign';
 import { openTrial } from './dispatch';
 import { installSchedule } from './staged-schedule';
@@ -57,6 +58,12 @@ async function trialTableNames(db: D1Database) {
       'r10c_meter_probe_ticks',
       'r10c_meter_probe_receipts',
     ],
+    [
+      'r10c_usage_probe_control',
+      'r10c_usage_probe_slots',
+      'r10c_usage_probe_ticks',
+      'r10c_usage_probe_receipts',
+    ],
   ];
   for (const group of probeTables) {
     if (!group.some((table) => inventory.includes(table))) continue;
@@ -88,7 +95,7 @@ function requireTableInventory(
 function tablesForCampaign(inventory: readonly string[], prefix = '') {
   const baseline = trialTables.map((table) => prefix + table);
   return baseline.concat(
-    ['r10c_supervisor_meter', 'r10c_supervisor_ticks']
+    ['r10c_supervisor_meter', 'r10c_supervisor_ticks', 'r10c_supervisor_usage']
       .map((t) => prefix + t)
       .filter((t) => inventory.includes(t)),
   );
@@ -172,7 +179,7 @@ export async function initializeProtectedTrial(
   db: D1Database,
   manifest: CampaignManifest & {
     stagedCrons?: Readonly<Record<string, string>>;
-    splitMeter?: boolean;
+    splitMeter?: boolean | 'usage';
   },
   archivedOpensAt?: number | readonly number[],
   closedDiagnostics: readonly number[] = [],
@@ -240,6 +247,7 @@ export async function initializeProtectedTrial(
       ...(manifest.priorPilotCollections || manifest.stagedCrons
         ? [supervisorMeterSchema]
         : []),
+      ...(manifest.splitMeter === 'usage' ? [usageReceiptSchema] : []),
       `CREATE TABLE r10c_fixture_receipts (
         slot INTEGER NOT NULL REFERENCES r10c_campaign_slots(at),
         phase INTEGER NOT NULL CHECK(phase IN(1,3)), PRIMARY KEY(slot,phase)

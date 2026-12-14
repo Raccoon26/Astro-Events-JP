@@ -4,6 +4,7 @@ import {
   readTrialAccount,
   readTrialProfile,
   readTrialUsage,
+  readTrialUsagePart,
 } from '../trials/r10c/account-meter';
 
 const now = Date.parse('2026-12-11T14:00:00Z');
@@ -205,3 +206,25 @@ it('rejects a dashboard total for a different UTC day', async () => {
     'd1-dashboard-scope',
   );
 });
+
+it.each([
+  ['traffic', 1, 1, { requests: 80, telemetryBytes: 230 }],
+  ['queue', 1, 1, { queueOps: 0, queueBacklog: 0 }],
+  ['d1', 1, 2, { reads: 100, writes: 25, trialDbBytes: 100_000 }],
+])(
+  'reads only the provider inputs for the %s invocation',
+  async (phase, rest, queries, expected) => {
+    const { env, fetcher } = services();
+    expect(
+      await readTrialUsagePart(phase, scope, env, () => now, fetcher),
+    ).toEqual({
+      measuredAt: now,
+      ...expected,
+      ...(phase === 'd1'
+        ? { accountDbBytes: 100_000, projectDbBytes: 100_000 }
+        : {}),
+    });
+    expect(fetcher).toHaveBeenCalledTimes(rest);
+    expect(env.ANALYTICS_SQL.query).toHaveBeenCalledTimes(queries);
+  },
+);

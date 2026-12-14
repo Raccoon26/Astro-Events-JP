@@ -271,6 +271,150 @@ async function dashboardD1(day: string, token: string, fetcher: typeof fetch) {
   return { reads: entries[0].sum.rowsRead, writes: entries[0].sum.rowsWritten };
 }
 
+export type UsageParts = {
+  traffic: Pick<UsageReading, 'measuredAt' | 'requests' | 'telemetryBytes'>;
+  queue: Pick<UsageReading, 'measuredAt' | 'queueOps' | 'queueBacklog'>;
+  d1: Pick<
+    UsageReading,
+    | 'measuredAt'
+    | 'reads'
+    | 'writes'
+    | 'accountDbBytes'
+    | 'projectDbBytes'
+    | 'trialDbBytes'
+  >;
+};
+
+export async function readTrialUsagePart<K extends keyof UsageParts>(
+  kind: K,
+  scope: Scope,
+  env: MeterEnv,
+  clock = Date.now,
+  fetcher = fetch,
+  reconcileD1 = true,
+): Promise<UsageParts[K]> {
+  verifyScope(scope);
+  const measuredAt = clock();
+  const day = utcDay(measuredAt);
+  const start = day + 'T00:00:00Z';
+  const end = new Date(measuredAt).toISOString();
+  const params = { start, end };
+  const reading = await (async (): Promise<UsageParts[keyof UsageParts]> => {
+    switch (kind) {
+      case 'traffic': {
+        const [usage, requests] = await Promise.all([
+          get<Usage>(
+            `/workers/observability/usage?from=${Date.parse(start)}&to=${measuredAt}&tz=UTC`,
+            env.R10C_OBS,
+            fetcher,
+          ),
+          one<{ requests: number }>(
+            env,
+            'SELECT count(*) AS requests FROM events.workersInvocations',
+            params,
+          ),
+        ]);
+        requireValue(
+          counter(usage?.events) && Array.isArray(usage?.breakdown),
+          'observability',
+        );
+        let events = 0;
+        let size = 0;
+        for (const { bin, count, eventSize } of usage.breakdown) {
+          requireValue(
+            bin?.slice(0, 10) === day &&
+              counter(count) &&
+              Number.isFinite(eventSize) &&
+              eventSize >= 0,
+            'observability',
+          );
+          events += count;
+          size += eventSize;
+        }
+        const bytes = Math.ceil(size);
+        requireValue(events === usage.events, 'observability');
+        requireValue(
+          counter(bytes) && counter(requests.requests),
+          'usage-missing',
+        );
+        return {
+          measuredAt,
+          requests: requests.requests,
+          telemetryBytes: bytes,
+        };
+      }
+      case 'queue': {
+        const [queue, operations] = await Promise.all([
+          get<{ backlog_count: number }>(
+            `/queues/${scope.queue}/metrics`,
+            env.R10C_READ,
+            fetcher,
+          ),
+          one<{ events: number; operations: number }>(
+            env,
+            'SELECT count(*) AS events, sum(numBillableOperations) AS operations FROM events.queuesMessages',
+            params,
+          ),
+        ]);
+        requireValue(
+          [
+            queue?.backlog_count,
+            operations.events,
+            operations.operations,
+          ].every(counter),
+          'usage-missing',
+        );
+        return {
+          measuredAt,
+          queueOps: operations.operations,
+          queueBacklog: queue.backlog_count,
+        };
+      }
+      case 'd1': {
+        const [sql, dashboard, storage] = await Promise.all([
+          one<{ reads: number; writes: number }>(
+            env,
+            'SELECT sum(rowsRead) AS reads, sum(rowsWritten) AS writes FROM events.d1Queries',
+            params,
+          ),
+          reconcileD1 ? dashboardD1(day, env.R10C_READ, fetcher) : null,
+          env.ANALYTICS_SQL.query<StorageRow>({
+            query:
+              'SELECT databaseId,databaseSizeBytes,timestamp,sampleInterval FROM states.d1Storage' +
+              queryWindow +
+              ' ORDER BY timestamp DESC LIMIT 120',
+            params: {
+              start: new Date(measuredAt - storageLookback).toISOString(),
+              end,
+            },
+          }),
+        ]);
+        requireValue(
+          counter(sql.reads) && counter(sql.writes),
+          'usage-missing',
+        );
+        requireValue(storage.rows === storage.data?.length, 'storage-count');
+        return {
+          measuredAt,
+          ...(dashboard ? conservativeD1(sql, dashboard) : sql),
+          ...storageFor(storage.data, measuredAt, scope),
+        };
+      }
+      default:
+        throw Error('USAGE_PART_UNKNOWN');
+    }
+  })();
+  const completedAt = clock();
+  requireValue(
+    completedAt >= measuredAt &&
+      completedAt - measuredAt < 12_000 &&
+      day === utcDay(completedAt),
+    'stale-meter',
+  );
+  return reading as UsageParts[K];
+}
+
+// Compatibility helper for isolated fixtures. A live scheduled tick uses one part.
 export async function readTrialUsage(
   scope: Scope,
   env: MeterEnv,
@@ -278,98 +422,22 @@ export async function readTrialUsage(
   fetcher = fetch,
   reconcileD1 = true,
 ): Promise<UsageReading> {
-  verifyScope(scope);
-  const measuredAt = clock();
-  const day = utcDay(measuredAt);
-  const start = day + 'T00:00:00Z';
-  const end = new Date(measuredAt).toISOString();
-  const params = { start, end };
-  const [usage, queue, requests, d1, operations, storage, dashboard] =
-    await Promise.all([
-      get<Usage>(
-        `/workers/observability/usage?from=${Date.parse(start)}&to=${measuredAt}&tz=UTC`,
-        env.R10C_OBS,
-        fetcher,
-      ),
-      get<{ backlog_count: number }>(
-        `/queues/${scope.queue}/metrics`,
-        env.R10C_READ,
-        fetcher,
-      ),
-      one<{ requests: number }>(
-        env,
-        'SELECT count(*) AS requests FROM events.workersInvocations',
-        params,
-      ),
-      one<{ reads: number; writes: number }>(
-        env,
-        'SELECT sum(rowsRead) AS reads, sum(rowsWritten) AS writes FROM events.d1Queries',
-        params,
-      ),
-      one<{ events: number; operations: number }>(
-        env,
-        'SELECT count(*) AS events, sum(numBillableOperations) AS operations FROM events.queuesMessages',
-        params,
-      ),
-      env.ANALYTICS_SQL.query<StorageRow>({
-        query:
-          'SELECT databaseId,databaseSizeBytes,timestamp,sampleInterval FROM states.d1Storage' +
-          queryWindow +
-          ' ORDER BY timestamp DESC LIMIT 120',
-        params: {
-          start: new Date(measuredAt - storageLookback).toISOString(),
-          end,
-        },
-      }),
-      reconcileD1 ? dashboardD1(day, env.R10C_READ, fetcher) : null,
-    ]);
+  const [traffic, queue, d1] = await Promise.all([
+    readTrialUsagePart('traffic', scope, env, clock, fetcher),
+    readTrialUsagePart('queue', scope, env, clock, fetcher),
+    readTrialUsagePart('d1', scope, env, clock, fetcher, reconcileD1),
+  ]);
+  const measuredAt = Math.min(
+    traffic.measuredAt,
+    queue.measuredAt,
+    d1.measuredAt,
+  );
   requireValue(
-    clock() - measuredAt < 12_000 && day === utcDay(clock()),
+    utcDay(measuredAt) === utcDay(clock()) && clock() - measuredAt < 12_000,
     'stale-meter',
   );
-  requireValue(
-    counter(usage?.events) && Array.isArray(usage?.breakdown),
-    'observability',
-  );
-  let events = 0,
-    size = 0;
-  for (const { bin, count, eventSize } of usage.breakdown) {
-    requireValue(
-      bin?.slice(0, 10) === day &&
-        counter(count) &&
-        Number.isFinite(eventSize) &&
-        eventSize >= 0,
-      'observability',
-    );
-    events += count;
-    size += eventSize;
-  }
-  requireValue(events === usage.events, 'observability');
-  const bytes = Math.ceil(size);
-  requireValue(
-    [
-      bytes,
-      requests.requests,
-      d1.reads,
-      d1.writes,
-      operations.events,
-      operations.operations,
-      queue?.backlog_count,
-    ].every(counter),
-    'usage-missing',
-  );
-  requireValue(storage.rows === storage.data?.length, 'storage-count');
-  return {
-    measuredAt,
-    requests: requests.requests,
-    ...(dashboard ? conservativeD1(d1, dashboard) : d1),
-    telemetryBytes: bytes,
-    queueOps: operations.operations,
-    queueBacklog: queue.backlog_count,
-    ...storageFor(storage.data, measuredAt, scope),
-  };
+  return { ...traffic, ...queue, ...d1, measuredAt };
 }
-
 /** Retained for the legacy isolated harness. New schedules use separate invocations. */
 export async function readTrialAccount(
   scope: Scope,

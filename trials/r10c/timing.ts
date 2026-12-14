@@ -1,6 +1,13 @@
 export const trialMinuteMs = 60_000;
 export const trialStartDelayMs = 120_000;
 export const trialCollectionMs = 30_000;
+export const controlTickMs = 3 * trialMinuteMs;
+export const usageOffsets = {
+  traffic: 3 * controlTickMs,
+  queue: 2 * controlTickMs,
+  d1: controlTickMs,
+} as const;
+export const splitProfileOffset = 4 * controlTickMs;
 
 /** Resolve the declared UTC tick even when the provider crosses a minute. */
 export function resolveTrialTick(

@@ -5,6 +5,7 @@ import {
   initializeCampaign,
   stopCampaign,
   supervisorMeterSchema,
+  usageReceiptSchema,
 } from '../trials/r10c/campaign';
 import { prepareCloseoutProbe } from '../trials/r10c/closeout-probe';
 import {
@@ -578,10 +579,10 @@ async function staged({
   meterProbe = false,
 } = {}) {
   const h = await harness();
-  const stagedSlots = [3, 18, 33].map(
-    (minute) => start + (minute + (split ? 3 : 0)) * 60_000,
-  );
-  const closeout = start + (split ? 42 : 39) * 60_000;
+  const stagedSlots = (
+    split === 'usage' ? [12, 30, 48] : split ? [6, 21, 36] : [3, 18, 33]
+  ).map((minute) => start + minute * 60_000);
+  const closeout = start + (split === 'usage' ? 54 : split ? 42 : 39) * 60_000;
   const expires = closeout + 180_000;
   for (const [i, at] of [...stagedSlots.entries()].reverse()) {
     await db
@@ -590,6 +591,7 @@ async function staged({
       .run();
   }
   await db.prepare(supervisorMeterSchema).run();
+  if (split === 'usage') await db.prepare(usageReceiptSchema).run();
   await db
     .prepare(
       'UPDATE r10c_campaign_control SET stopped=1,expires_at=?,closeout_at=?',
@@ -612,6 +614,30 @@ async function staged({
     .prepare('UPDATE r10c_campaign_control SET stopped=0 WHERE id=1')
     .run();
   const readAccount = vi.fn(async () => usage(time));
+  const readUsage = vi.fn(async (phase) => {
+    const {
+      requests,
+      telemetryBytes,
+      queueOps,
+      queueBacklog,
+      reads,
+      writes,
+      accountDbBytes,
+      projectDbBytes,
+      trialDbBytes,
+    } = usage(time);
+    if (phase === 'traffic')
+      return { measuredAt: time, requests, telemetryBytes };
+    if (phase === 'queue') return { measuredAt: time, queueOps, queueBacklog };
+    return {
+      measuredAt: time,
+      reads,
+      writes,
+      accountDbBytes,
+      projectDbBytes,
+      trialDbBytes,
+    };
+  });
   if (meterProbe) {
     await db.batch(
       [
@@ -634,6 +660,16 @@ async function staged({
   const shutdown = vi.fn(async () => 'verified');
   const query = vi.fn(async ({ query, params }) => {
     const scheduled = Date.parse(params.start);
+    if (query.includes('LIMIT 5')) {
+      const data = [0, 3, 6, 9].map((min) => {
+        const at = scheduled + min * 60_000;
+        return {
+          ...officialRows(at)[0],
+          cpuTimeUs: at === invalidControlAt ? 10001 : 9000,
+        };
+      });
+      return { rows: data.length, data };
+    }
     if (!query.includes('LIMIT 2'))
       return { rows: 7, data: officialRows(scheduled) };
     if (missing) return { rows: 0, data: [] };
@@ -657,7 +693,7 @@ async function staged({
         ...(meterProbe ? { meterProbe } : { queue: h.env.TRIAL_QUEUE }),
         analytics: { query },
         versions: { br6: scriptVersions, r10c: scriptVersions },
-        readAccount,
+        ...(split === 'usage' ? { readUsage } : { readAccount }),
         ...(split ? { readProfile } : {}),
         shutdown,
       },
@@ -678,10 +714,36 @@ async function staged({
     expires,
     stagedSlots,
     readAccount,
+    readUsage,
     readProfile,
     shutdown,
   };
 }
+
+it.each(['complete', 'missing', 'cpu'])(
+  'joins three independent usage receipts before admitting a slot (%s)',
+  async (mode) => {
+    const s = await staged({
+      split: 'usage',
+      invalidControlAt: mode === 'cpu' ? start + 360_000 : null,
+    });
+    expect(await s.run(start)).toBe('profiled');
+    expect(await s.run(start + 180_000)).toBe('metered');
+    expect(await s.run(start + 180_000)).toBe('ignored');
+    if (mode !== 'missing')
+      expect(await s.run(start + 360_000)).toBe('metered');
+    expect(await s.run(start + 540_000)).toBe('metered');
+    expect(await s.run(start + 720_000)).toBe(
+      mode === 'complete' ? 'claimed' : 'stopped',
+    );
+    expect(s.h.pending).toHaveLength(mode === 'complete' ? 1 : 0);
+    expect(s.readUsage.mock.calls.map(([phase]) => phase)).toEqual(
+      mode === 'missing' ? ['traffic', 'd1'] : ['traffic', 'queue', 'd1'],
+    );
+    expect(s.readAccount).not.toHaveBeenCalled();
+  },
+  15_000,
+);
 
 it('requires independently measured profile evidence before consuming volatile usage', async () => {
   const s = await staged({ split: true, invalidControlAt: start });
