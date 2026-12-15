@@ -1,8 +1,8 @@
 # DEV-R10C D1 계측 분리
 
-12월 15일 두 번째 Pilot에서 D1 사용량과 저장량을 한 번에 처리한 호출이 공식 CPU 12.102ms를 기록했다. 변경 후보는 기존 감독 Worker의 예약 호출 두 건에서 D1 작업을 나눈다. 저장량 호출은 슬롯 6분 전에 실행하며 저장량 범위와 표본을 검증한다. 당일 사용량 호출은 슬롯 3분 전에 실행하며 Analytics SQL과 GraphQL의 읽기·쓰기 각각에서 큰 값을 적용한다.
+12월 15일 두 번째 Pilot에서 D1 사용량과 저장량을 한 번에 처리한 호출이 공식 CPU 12.102ms를 기록했다. 변경 후보는 기존 감독 Worker의 예약 호출 두 건에서 D1 작업을 나눈다. 당일 사용량 호출은 슬롯 6분 전에 실행하며 Analytics SQL과 GraphQL의 읽기·쓰기 각각에서 큰 값을 적용한다. 저장량 호출은 슬롯 3분 전에 실행하며 기존 15분 범위와 표본을 검증한다.
 
-저장량 표본 조회 범위를 15분에서 12분으로 조정해, 해당 호출이 3분 앞당겨져도 선점 시 허용하는 최대 표본 연령을 유지한다. 각 영수증은 계정, UTC 날짜, 세대, 슬롯, 단계, 시작과 기록 시각에 묶인다. 프로필과 네 가지 계측의 개별 공식 호출 및 이전 슬롯 정산까지 검증한 뒤 기존의 원자적 선점을 사용한다. 누락, 중복, 범위 불일치, 공식 CPU 10ms 초과는 수집을 차단한다. [Cloudflare Cron](https://developers.cloudflare.com/workers/configuration/cron-triggers/) · [Workers CPU 한도](https://developers.cloudflare.com/workers/platform/limits/#cpu-time)
+첫 진단에서 12분 저장량 창에 해당하는 표본이 없어 정지했다. 동일 시점의 읽기 전용 공식 조회에서 15분 창은 계정 DB 6개의 표본을 포함했고 최신 표본의 연령은 약 13분 31초였다. 저장량 호출을 최종 계측 위치에 두어 기존 최대 표본 연령을 유지한다. 당일 사용량은 해당 슬롯의 6분 전 영수증을 사용해 기존 15분 예약 최신성 검사를 통과해야 한다. 각 영수증은 계정, UTC 날짜, 세대, 슬롯, 단계, 시작과 기록 시각에 묶인다. 프로필과 네 가지 계측의 개별 공식 호출 및 이전 슬롯 정산까지 검증한 뒤 기존의 원자적 선점을 사용한다. 누락, 중복, 범위 불일치, 공식 CPU 10ms 초과는 수집을 차단한다. [Cloudflare Cron](https://developers.cloudflare.com/workers/configuration/cron-triggers/) · [Workers CPU 한도](https://developers.cloudflare.com/workers/platform/limits/#cpu-time)
 
 추가 호출을 포함한 슬롯당 예약은 Workers 15회, D1 읽기 275행·쓰기 84행, Queue 16 operations, 관측 185,000바이트다. 3슬롯은 각각 45회·825읽기·252쓰기·48 operations·555,000바이트다. 30슬롯은 450회·8,250읽기·2,520쓰기·480 operations·5,550,000바이트다. 운영자 준비, 감독 여유와 종료 비용은 별도로 합산한다. 기존 일일·누적 상한을 유지한다.
 

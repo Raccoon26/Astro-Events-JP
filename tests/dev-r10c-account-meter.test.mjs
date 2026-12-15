@@ -23,7 +23,7 @@ function services({
   pagination = false,
   invalidScript = false,
   wrongDay = false,
-  staleStorage = false,
+  storageTimestamp = '2026-12-11 13:59:59',
 } = {}) {
   const fetcher = vi.fn(async (url, request) => {
     expect(request.redirect).toBe('manual');
@@ -102,7 +102,7 @@ function services({
       row = {
         databaseId: scope.db,
         databaseSizeBytes: 100_000,
-        timestamp: staleStorage ? '2026-12-11 13:47:59' : '2026-12-11 13:59:59',
+        timestamp: storageTimestamp,
         sampleInterval: sampled ? 2 : 1,
       };
     else throw Error('unexpected query');
@@ -208,8 +208,19 @@ it('rejects a dashboard total for a different UTC day', async () => {
   );
 });
 
-it('preserves the storage freshness limit with the earlier independent tick', async () => {
-  const { fetcher, env } = services({ staleStorage: true });
+it('accepts the observed storage lag within the established 15-minute freshness limit', async () => {
+  const { fetcher, env } = services({
+    storageTimestamp: '2026-12-11 13:46:29',
+  });
+  await expect(
+    readTrialUsagePart('storage', scope, env, () => now, fetcher),
+  ).resolves.toMatchObject({ trialDbBytes: 100_000 });
+});
+
+it('rejects a storage sample outside the established freshness limit', async () => {
+  const { fetcher, env } = services({
+    storageTimestamp: '2026-12-11 13:44:59',
+  });
   await expect(
     readTrialUsagePart('storage', scope, env, () => now, fetcher),
   ).rejects.toThrow('storage-sample');

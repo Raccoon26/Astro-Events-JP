@@ -715,25 +715,25 @@ async function staged({
   };
 }
 
-it.each(['complete', 'missing', 'cpu', 'd1-cpu'])(
+it.each(['complete', 'missing', 'storage-cpu', 'd1-cpu'])(
   'joins four independent usage receipts before admitting a slot (%s)',
   async (mode) => {
     const s = await staged({
       split: 'usage',
       invalidControlAt:
-        mode === 'cpu'
-          ? start + 540_000
+        mode === 'storage-cpu'
+          ? start + 720_000
           : mode === 'd1-cpu'
-            ? start + 720_000
+            ? start + 540_000
             : null,
     });
     expect(await s.run(start)).toBe('profiled');
     expect(await s.run(start + 180_000)).toBe('metered');
     expect(await s.run(start + 180_000)).toBe('ignored');
     expect(await s.run(start + 360_000)).toBe('metered');
+    expect(await s.run(start + 540_000)).toBe('metered');
     if (mode !== 'missing')
-      expect(await s.run(start + 540_000)).toBe('metered');
-    expect(await s.run(start + 720_000)).toBe('metered');
+      expect(await s.run(start + 720_000)).toBe('metered');
     expect(await s.run(start + 900_000)).toBe(
       mode === 'complete' ? 'claimed' : 'stopped',
     );
@@ -741,7 +741,7 @@ it.each(['complete', 'missing', 'cpu', 'd1-cpu'])(
     expect(s.readUsage.mock.calls.map(([phase]) => phase)).toEqual(
       mode === 'missing'
         ? ['traffic', 'queue', 'd1']
-        : ['traffic', 'queue', 'storage', 'd1'],
+        : ['traffic', 'queue', 'd1', 'storage'],
     );
     expect(s.readAccount).not.toHaveBeenCalled();
   },

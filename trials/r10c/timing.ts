@@ -5,8 +5,8 @@ export const controlTickMs = 3 * trialMinuteMs;
 export const usageOffsets = {
   traffic: 4 * controlTickMs,
   queue: 3 * controlTickMs,
-  storage: 2 * controlTickMs,
-  d1: controlTickMs,
+  d1: 2 * controlTickMs,
+  storage: controlTickMs,
 } as const;
 export const splitProfileOffset = 5 * controlTickMs;
 

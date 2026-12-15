@@ -40,10 +40,10 @@ const probeMeter = {
   receipt: 'r10c_meter_probe_receipts',
 };
 const usageProbe = {
-  control: 'r10c_d1_probe_control',
-  slots: 'r10c_d1_probe_slots',
-  ticks: 'r10c_d1_probe_ticks',
-  receipt: 'r10c_d1_probe_receipts',
+  control: 'r10c_d1_final_probe_control',
+  slots: 'r10c_d1_final_probe_slots',
+  ticks: 'r10c_d1_final_probe_ticks',
+  receipt: 'r10c_d1_final_probe_receipts',
 };
 
 async function profile(

@@ -3,9 +3,7 @@ import type { AccountReading } from './campaign';
 
 const root = `https://api.cloudflare.com/client/v4/accounts/${planEvidence.accountId}`;
 const queryWindow = ' WHERE timestamp >= $start AND timestamp < $end';
-// Storage is measured three minutes earlier than before. Preserve the maximum
-// age of a provider storage sample at the point of claim.
-const storageLookback = 720_000;
+const storageLookback = 900_000;
 const trialStorageLimit = 32_000_000;
 const projectStopBytes = 320_000_000;
 // Reserve subrequests for the inventory, both plan reads and runtime overhead.
