@@ -580,9 +580,9 @@ async function staged({
 } = {}) {
   const h = await harness();
   const stagedSlots = (
-    split === 'usage' ? [12, 30, 48] : split ? [6, 21, 36] : [3, 18, 33]
+    split === 'usage' ? [15, 36, 57] : split ? [6, 21, 36] : [3, 18, 33]
   ).map((minute) => start + minute * 60_000);
-  const closeout = start + (split === 'usage' ? 54 : split ? 42 : 39) * 60_000;
+  const closeout = start + (split === 'usage' ? 63 : split ? 42 : 39) * 60_000;
   const expires = closeout + 180_000;
   for (const [i, at] of [...stagedSlots.entries()].reverse()) {
     await db
@@ -629,14 +629,9 @@ async function staged({
     if (phase === 'traffic')
       return { measuredAt: time, requests, telemetryBytes };
     if (phase === 'queue') return { measuredAt: time, queueOps, queueBacklog };
-    return {
-      measuredAt: time,
-      reads,
-      writes,
-      accountDbBytes,
-      projectDbBytes,
-      trialDbBytes,
-    };
+    if (phase === 'storage')
+      return { measuredAt: time, accountDbBytes, projectDbBytes, trialDbBytes };
+    return { measuredAt: time, reads, writes };
   });
   if (meterProbe) {
     await db.batch(
@@ -660,8 +655,8 @@ async function staged({
   const shutdown = vi.fn(async () => 'verified');
   const query = vi.fn(async ({ query, params }) => {
     const scheduled = Date.parse(params.start);
-    if (query.includes('LIMIT 5')) {
-      const data = [0, 3, 6, 9].map((min) => {
+    if (query.includes('LIMIT 6')) {
+      const data = [0, 3, 6, 9, 12].map((min) => {
         const at = scheduled + min * 60_000;
         return {
           ...officialRows(at)[0],
@@ -720,25 +715,33 @@ async function staged({
   };
 }
 
-it.each(['complete', 'missing', 'cpu'])(
-  'joins three independent usage receipts before admitting a slot (%s)',
+it.each(['complete', 'missing', 'cpu', 'd1-cpu'])(
+  'joins four independent usage receipts before admitting a slot (%s)',
   async (mode) => {
     const s = await staged({
       split: 'usage',
-      invalidControlAt: mode === 'cpu' ? start + 360_000 : null,
+      invalidControlAt:
+        mode === 'cpu'
+          ? start + 540_000
+          : mode === 'd1-cpu'
+            ? start + 720_000
+            : null,
     });
     expect(await s.run(start)).toBe('profiled');
     expect(await s.run(start + 180_000)).toBe('metered');
     expect(await s.run(start + 180_000)).toBe('ignored');
+    expect(await s.run(start + 360_000)).toBe('metered');
     if (mode !== 'missing')
-      expect(await s.run(start + 360_000)).toBe('metered');
-    expect(await s.run(start + 540_000)).toBe('metered');
-    expect(await s.run(start + 720_000)).toBe(
+      expect(await s.run(start + 540_000)).toBe('metered');
+    expect(await s.run(start + 720_000)).toBe('metered');
+    expect(await s.run(start + 900_000)).toBe(
       mode === 'complete' ? 'claimed' : 'stopped',
     );
     expect(s.h.pending).toHaveLength(mode === 'complete' ? 1 : 0);
     expect(s.readUsage.mock.calls.map(([phase]) => phase)).toEqual(
-      mode === 'missing' ? ['traffic', 'd1'] : ['traffic', 'queue', 'd1'],
+      mode === 'missing'
+        ? ['traffic', 'queue', 'd1']
+        : ['traffic', 'queue', 'storage', 'd1'],
     );
     expect(s.readAccount).not.toHaveBeenCalled();
   },

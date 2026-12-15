@@ -18,11 +18,11 @@ const limits = {
 
 type Metric = keyof typeof limits;
 export const stagedSlotReservation = {
-  requests: 14,
-  reads: 260,
-  writes: 76,
+  requests: 15,
+  reads: 275,
+  writes: 84,
   queueOps: 16,
-  telemetryBytes: 170_000,
+  telemetryBytes: 185_000,
 } as const satisfies Record<Metric, number>;
 type Variant = 'br6' | 'r10c';
 type Slot = { at: number; variant: Variant };
@@ -78,7 +78,7 @@ export const supervisorMeterSchema = `CREATE TABLE r10c_supervisor_meter(
 
 export const usageReceiptSchema = `CREATE TABLE r10c_supervisor_usage(
   slot INTEGER NOT NULL REFERENCES r10c_campaign_slots(at),
-  phase TEXT NOT NULL CHECK(phase IN('traffic','queue','d1')),
+  phase TEXT NOT NULL CHECK(phase IN('traffic','queue','storage','d1')),
   generation INTEGER NOT NULL, account TEXT NOT NULL, started_at INTEGER NOT NULL,
   recorded_at INTEGER, payload TEXT, PRIMARY KEY(slot,phase)
 )`;

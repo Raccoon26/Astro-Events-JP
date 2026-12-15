@@ -17,12 +17,12 @@ let mf;
 let db;
 
 function planAt(at, priorPilotCollections, splitMeter) {
-  const slots = [12, 30, 48].map((offset) => ({
+  const slots = [15, 36, 57].map((offset) => ({
     at: at + offset * minute,
     variant: 'r10c',
   }));
-  const closeoutAt = at + 54 * minute;
-  const expiresAt = at + 57 * minute;
+  const closeoutAt = at + 63 * minute;
+  const expiresAt = at + 66 * minute;
   const manifest = {
     opensAt: at,
     expiresAt,
@@ -46,7 +46,7 @@ function planAt(at, priorPilotCollections, splitMeter) {
 }
 
 async function close(at, claims) {
-  const stoppedAt = at + 58 * minute;
+  const stoppedAt = at + 67 * minute;
   const verifiedAt = stoppedAt + minute;
   await db.batch([
     db
@@ -169,6 +169,26 @@ it('archives exact prior payloads and rotates later batches with fixed tables an
   ).rejects.toThrow('sealed schedule');
 
   const second = planAt(start + 180 * minute, 6, 'usage');
+  // Model an already deployed receipt table whose phase check predates storage.
+  await db.batch([
+    db.prepare('DROP TABLE r10c_supervisor_usage'),
+    db.prepare(`CREATE TABLE r10c_supervisor_usage (
+      slot INTEGER NOT NULL REFERENCES r10c_campaign_slots(at),
+      phase TEXT NOT NULL CHECK(phase IN('traffic','queue','d1')),
+      generation INTEGER NOT NULL, account TEXT NOT NULL, started_at INTEGER NOT NULL,
+      recorded_at INTEGER, payload TEXT, PRIMARY KEY(slot,phase))`),
+    db
+      .prepare(
+        "INSERT INTO r10c_supervisor_usage VALUES (?,'d1',?,'original',?,?,?)",
+      )
+      .bind(
+        first.manifest.slots[0].at,
+        first.manifest.opensAt,
+        first.manifest.opensAt,
+        first.manifest.opensAt,
+        '{"reads":55,"trialDbBytes":100}',
+      ),
+  ]);
   const firstClosed = await close(first.manifest.opensAt, 1);
   await expect(
     db
@@ -180,7 +200,14 @@ it('archives exact prior payloads and rotates later batches with fixed tables an
     next: second.manifest,
     crons: second.crons,
   });
-  expect(again).toMatchObject({ ddl: 0, statements: 30 });
+  expect(again).toMatchObject({ ddl: 2, statements: 33 });
+  const retained = await db
+    .prepare(
+      "SELECT value FROM r10c_pilot_evidence WHERE generation=? AND source='r10c_supervisor_usage'",
+    )
+    .bind(first.manifest.opensAt)
+    .first('value');
+  expect(JSON.parse(retained).payload).toBe('{"reads":55,"trialDbBytes":100}');
   expect(
     await db
       .prepare('SELECT cumulative FROM r10c_retired_pilot ORDER BY generation')
@@ -207,7 +234,7 @@ it('archives exact prior payloads and rotates later batches with fixed tables an
     .bind(cancelled, cancelled + 1)
     .run();
   const third = planAt(second.manifest.opensAt + 50 * minute, 6, 'usage');
-  await rotateProtectedPilot(db, {
+  const reused = await rotateProtectedPilot(db, {
     previous: {
       opensAt: second.manifest.opensAt,
       stoppedAt: cancelled,
@@ -216,6 +243,7 @@ it('archives exact prior payloads and rotates later batches with fixed tables an
     next: third.manifest,
     crons: third.crons,
   });
+  expect(reused).toMatchObject({ ddl: 0, statements: 31 });
   expect(
     await db
       .prepare(
@@ -296,10 +324,10 @@ it('opens one 30-slot stability window only after three signed and settled Pilot
   const previous = await close(pilot.manifest.opensAt, 3);
   const opensAt = start + 180 * minute;
   const slots = Array.from({ length: 30 }, (_, i) => ({
-    at: opensAt + (12 + i * 18) * minute,
+    at: opensAt + (15 + i * 21) * minute,
     variant: 'r10c',
   }));
-  const closeoutAt = opensAt + 540 * minute;
+  const closeoutAt = opensAt + 630 * minute;
   const next = {
     opensAt,
     closeoutAt,

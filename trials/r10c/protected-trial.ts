@@ -51,6 +51,12 @@ async function trialTableNames(db: D1Database) {
     .all<{ name: string }>();
   let inventory = tables.results.map(({ name }) => name);
   const probeTables = [
+    [
+      'r10c_d1_probe_control',
+      'r10c_d1_probe_slots',
+      'r10c_d1_probe_ticks',
+      'r10c_d1_probe_receipts',
+    ],
     ['r10c_closeout_probe_control', 'r10c_closeout_probe_ticks'],
     [
       'r10c_meter_probe_control',

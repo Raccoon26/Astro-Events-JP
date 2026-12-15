@@ -23,6 +23,7 @@ function services({
   pagination = false,
   invalidScript = false,
   wrongDay = false,
+  staleStorage = false,
 } = {}) {
   const fetcher = vi.fn(async (url, request) => {
     expect(request.redirect).toBe('manual');
@@ -101,7 +102,7 @@ function services({
       row = {
         databaseId: scope.db,
         databaseSizeBytes: 100_000,
-        timestamp: '2026-12-11 13:59:59',
+        timestamp: staleStorage ? '2026-12-11 13:47:59' : '2026-12-11 13:59:59',
         sampleInterval: sampled ? 2 : 1,
       };
     else throw Error('unexpected query');
@@ -207,10 +208,24 @@ it('rejects a dashboard total for a different UTC day', async () => {
   );
 });
 
+it('preserves the storage freshness limit with the earlier independent tick', async () => {
+  const { fetcher, env } = services({ staleStorage: true });
+  await expect(
+    readTrialUsagePart('storage', scope, env, () => now, fetcher),
+  ).rejects.toThrow('storage-sample');
+  expect(fetcher).not.toHaveBeenCalled();
+});
+
 it.each([
   ['traffic', 1, 1, { requests: 80, telemetryBytes: 230 }],
   ['queue', 1, 1, { queueOps: 0, queueBacklog: 0 }],
-  ['d1', 1, 2, { reads: 100, writes: 25, trialDbBytes: 100_000 }],
+  ['d1', 1, 1, { reads: 100, writes: 25 }],
+  [
+    'storage',
+    0,
+    1,
+    { accountDbBytes: 100_000, projectDbBytes: 100_000, trialDbBytes: 100_000 },
+  ],
 ])(
   'reads only the provider inputs for the %s invocation',
   async (phase, rest, queries, expected) => {
@@ -220,9 +235,6 @@ it.each([
     ).toEqual({
       measuredAt: now,
       ...expected,
-      ...(phase === 'd1'
-        ? { accountDbBytes: 100_000, projectDbBytes: 100_000 }
-        : {}),
     });
     expect(fetcher).toHaveBeenCalledTimes(rest);
     expect(env.ANALYTICS_SQL.query).toHaveBeenCalledTimes(queries);

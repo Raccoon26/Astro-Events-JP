@@ -40,10 +40,10 @@ const probeMeter = {
   receipt: 'r10c_meter_probe_receipts',
 };
 const usageProbe = {
-  control: 'r10c_usage_probe_control',
-  slots: 'r10c_usage_probe_slots',
-  ticks: 'r10c_usage_probe_ticks',
-  receipt: 'r10c_usage_probe_receipts',
+  control: 'r10c_d1_probe_control',
+  slots: 'r10c_d1_probe_slots',
+  ticks: 'r10c_d1_probe_ticks',
+  receipt: 'r10c_d1_probe_receipts',
 };
 
 async function profile(
@@ -386,7 +386,10 @@ export async function superviseStagedTick(
   const at = tick.at;
   const control = tick;
   const usagePhase =
-    tick.phase === 'traffic' || tick.phase === 'queue' || tick.phase === 'd1';
+    tick.phase === 'traffic' ||
+    tick.phase === 'queue' ||
+    tick.phase === 'storage' ||
+    tick.phase === 'd1';
   if (
     input.closeoutProbe &&
     (tick.phase !== 'stop' ||
@@ -400,7 +403,7 @@ export async function superviseStagedTick(
     input.meterProbe &&
     (control.stopped_at !== null ||
       (input.readUsage
-        ? !usagePhase
+        ? tick.phase !== 'd1' && tick.phase !== 'storage'
         : tick.phase !== 'profile' && tick.phase !== 'meter'))
   )
     return 'ignored';

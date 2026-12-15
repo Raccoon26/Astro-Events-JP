@@ -52,7 +52,7 @@ export function supervisorTicks(
     if (splitMeter)
       ticks.push({ at: slot - firstOffset, phase: 'profile', slot });
     if (splitMeter === 'usage') {
-      for (const phase of ['traffic', 'queue', 'd1'] as const)
+      for (const phase of ['traffic', 'queue', 'storage', 'd1'] as const)
         ticks.push({ at: slot - usageOffsets[phase], phase, slot });
     } else ticks.push({ at: slot - offset, phase: 'meter', slot });
     ticks.push(

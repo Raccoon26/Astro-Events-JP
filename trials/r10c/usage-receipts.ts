@@ -16,10 +16,10 @@ export const usageTables = {
 };
 
 export const usageProbeTables = {
-  control: 'r10c_usage_probe_control',
-  slots: 'r10c_usage_probe_slots',
-  ticks: 'r10c_usage_probe_ticks',
-  receipt: 'r10c_usage_probe_receipts',
+  control: 'r10c_d1_probe_control',
+  slots: 'r10c_d1_probe_slots',
+  ticks: 'r10c_d1_probe_ticks',
+  receipt: 'r10c_d1_probe_receipts',
 };
 
 const utcDay = (at: number) => Math.floor(at / 86_400_000);
@@ -128,7 +128,7 @@ export function combineUsageEvidence(
     profile.plan !== 'free' ||
     !count(profile.cron) ||
     !Array.isArray(receipt.parts) ||
-    receipt.parts.length !== 3
+    receipt.parts.length !== 4
   )
     throw Error('PROFILE_OR_USAGE_STALE');
   const ticks: [number, number][] = [[profileAt, receipt.started_at]];
@@ -146,14 +146,8 @@ export function combineUsageEvidence(
   }
   const { requests, telemetryBytes } = part('traffic');
   const { queueOps, queueBacklog } = part('queue');
-  const {
-    measuredAt,
-    reads,
-    writes,
-    accountDbBytes,
-    projectDbBytes,
-    trialDbBytes,
-  } = part('d1');
+  const { accountDbBytes, projectDbBytes, trialDbBytes } = part('storage');
+  const { measuredAt, reads, writes } = part('d1');
   if (
     ![
       requests,

@@ -3,7 +3,9 @@ import type { AccountReading } from './campaign';
 
 const root = `https://api.cloudflare.com/client/v4/accounts/${planEvidence.accountId}`;
 const queryWindow = ' WHERE timestamp >= $start AND timestamp < $end';
-const storageLookback = 900_000;
+// Storage is measured three minutes earlier than before. Preserve the maximum
+// age of a provider storage sample at the point of claim.
+const storageLookback = 720_000;
 const trialStorageLimit = 32_000_000;
 const projectStopBytes = 320_000_000;
 // Reserve subrequests for the inventory, both plan reads and runtime overhead.
@@ -274,14 +276,10 @@ async function dashboardD1(day: string, token: string, fetcher: typeof fetch) {
 export type UsageParts = {
   traffic: Pick<UsageReading, 'measuredAt' | 'requests' | 'telemetryBytes'>;
   queue: Pick<UsageReading, 'measuredAt' | 'queueOps' | 'queueBacklog'>;
-  d1: Pick<
+  d1: Pick<UsageReading, 'measuredAt' | 'reads' | 'writes'>;
+  storage: Pick<
     UsageReading,
-    | 'measuredAt'
-    | 'reads'
-    | 'writes'
-    | 'accountDbBytes'
-    | 'projectDbBytes'
-    | 'trialDbBytes'
+    'measuredAt' | 'accountDbBytes' | 'projectDbBytes' | 'trialDbBytes'
   >;
 };
 
@@ -371,34 +369,36 @@ export async function readTrialUsagePart<K extends keyof UsageParts>(
         };
       }
       case 'd1': {
-        const [sql, dashboard, storage] = await Promise.all([
+        const [sql, dashboard] = await Promise.all([
           one<{ reads: number; writes: number }>(
             env,
             'SELECT sum(rowsRead) AS reads, sum(rowsWritten) AS writes FROM events.d1Queries',
             params,
           ),
           reconcileD1 ? dashboardD1(day, env.R10C_READ, fetcher) : null,
-          env.ANALYTICS_SQL.query<StorageRow>({
-            query:
-              'SELECT databaseId,databaseSizeBytes,timestamp,sampleInterval FROM states.d1Storage' +
-              queryWindow +
-              ' ORDER BY timestamp DESC LIMIT 120',
-            params: {
-              start: new Date(measuredAt - storageLookback).toISOString(),
-              end,
-            },
-          }),
         ]);
         requireValue(
           counter(sql.reads) && counter(sql.writes),
           'usage-missing',
         );
-        requireValue(storage.rows === storage.data?.length, 'storage-count');
         return {
           measuredAt,
           ...(dashboard ? conservativeD1(sql, dashboard) : sql),
-          ...storageFor(storage.data, measuredAt, scope),
         };
+      }
+      case 'storage': {
+        const storage = await env.ANALYTICS_SQL.query<StorageRow>({
+          query:
+            'SELECT databaseId,databaseSizeBytes,timestamp,sampleInterval FROM states.d1Storage' +
+            queryWindow +
+            ' ORDER BY timestamp DESC LIMIT 120',
+          params: {
+            start: new Date(measuredAt - storageLookback).toISOString(),
+            end,
+          },
+        });
+        requireValue(storage.rows === storage.data?.length, 'storage-count');
+        return { measuredAt, ...storageFor(storage.data, measuredAt, scope) };
       }
       default:
         throw Error('USAGE_PART_UNKNOWN');
@@ -422,21 +422,23 @@ export async function readTrialUsage(
   fetcher = fetch,
   reconcileD1 = true,
 ): Promise<UsageReading> {
-  const [traffic, queue, d1] = await Promise.all([
+  const [traffic, queue, storage, d1] = await Promise.all([
     readTrialUsagePart('traffic', scope, env, clock, fetcher),
     readTrialUsagePart('queue', scope, env, clock, fetcher),
+    readTrialUsagePart('storage', scope, env, clock, fetcher),
     readTrialUsagePart('d1', scope, env, clock, fetcher, reconcileD1),
   ]);
   const measuredAt = Math.min(
     traffic.measuredAt,
     queue.measuredAt,
+    storage.measuredAt,
     d1.measuredAt,
   );
   requireValue(
     utcDay(measuredAt) === utcDay(clock()) && clock() - measuredAt < 12_000,
     'stale-meter',
   );
-  return { ...traffic, ...queue, ...d1, measuredAt };
+  return { ...traffic, ...queue, ...storage, ...d1, measuredAt };
 }
 /** Retained for the legacy isolated harness. New schedules use separate invocations. */
 export async function readTrialAccount(

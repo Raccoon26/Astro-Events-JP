@@ -209,15 +209,15 @@ async function rotateClosedPilot(
          WHERE r.generation=(SELECT MAX(generation) FROM ${retired}) AND r.successor=?2 AND p.opens_at=?2)`;
 
   const tables = Object.entries(activeTables);
-  // At most 3 slots, 22 old ticks (six per slot plus four stop ticks),
-  // 9 usage receipts or 6 fixture receipts. Use a bounded count before copying.
+  // Three slots, at most 25 ticks, 12 usage receipts or 6 fixture receipts.
+  // Use a bounded count before copying a generation.
   const tableBounds = tables
     .map(([name]) => {
       const cap =
         name === ticks
-          ? 22
+          ? 25
           : name === 'r10c_supervisor_usage'
-            ? 9
+            ? 12
             : name === 'r10c_fixture_receipts'
               ? 6
               : name.endsWith('_control')
@@ -258,6 +258,21 @@ async function rotateClosedPilot(
     );
 
   const bootstrap = legacy ? await bootstrapPilotHistory(db, opensAt) : null;
+  const usageLayout = await db
+    .prepare(
+      "SELECT sql FROM sqlite_schema WHERE type='table' AND name='r10c_supervisor_usage'",
+    )
+    .all<{ sql: string }>();
+  const needsStoragePhase =
+    usageLayout.results[0] && !usageLayout.results[0].sql.includes("'storage'");
+  // The previous schema rejects the new phase. Preserve the old rows in the
+  // same batch before replacing the empty receipt table, once per trial DB.
+  const usageUpgrade = needsStoragePhase
+    ? [
+        db.prepare('DROP TABLE r10c_supervisor_usage'),
+        db.prepare(usageReceiptSchema),
+      ]
+    : [];
   const stabilitySetup = stability
     ? [
         db.prepare(`CREATE TABLE ${stabilityPrepared} (
@@ -291,6 +306,7 @@ async function rotateClosedPilot(
         .bind(opensAt);
     }),
     ...tables.map(([table]) => db.prepare(`DELETE FROM ${table}`)),
+    ...usageUpgrade,
     ...seed,
     db.prepare('INSERT INTO r10br2_control(id,stopped) VALUES(1,1)'),
     schedule.insert,
@@ -308,11 +324,14 @@ async function rotateClosedPilot(
   ];
   const results = await db.batch(statements);
   return {
-    statements: results.length + Number(Boolean(legacy)),
-    ddl: (bootstrap?.statements.length ?? 0) + stabilitySetup.length,
+    statements: results.length + Number(Boolean(legacy)) + 1,
+    ddl:
+      (bootstrap?.statements.length ?? 0) +
+      stabilitySetup.length +
+      usageUpgrade.length,
     reads: results.reduce(
       (sum, { meta }) => sum + meta.rows_read,
-      bootstrap?.meta.rows_read ?? 0,
+      (bootstrap?.meta.rows_read ?? 0) + usageLayout.meta.rows_read,
     ),
     writes: results.reduce(
       (sum, { meta }) => sum + meta.rows_written,
