@@ -464,15 +464,18 @@ export async function compose(
     const enhancedTelegram =
       channel === 'telegram' && assets.some((a) => a.representative);
     const labelsForLink = (url: string) => {
-      const roles = preview
+      const roles: string[] = preview
         .filter((p) => p.url === url)
         .map((p) =>
           p.variant === 'representative'
             ? '代表画像'
             : p.variant === 'original'
               ? '高解像度原版'
-              : '画像掲載元',
+              : p.variant === 'thumbnail'
+                ? 'サムネイル'
+                : '画像掲載元',
         );
+      if (url === edition.sourceUrl) roles.unshift('公式記事');
       return roles.length ? [...new Set(roles)].join('・') + ' ' + url : url;
     };
     const ends = [
