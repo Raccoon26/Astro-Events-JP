@@ -187,6 +187,8 @@ it('keeps representative, original and page links behind independent rights appr
   const fixturePhoto = sample('official-photo', { photo: 'attachment' });
   const media = fixturePhoto.content.media[0]!;
   media.representativeUrl = 'https://example.jp/r07/rep.jpg';
+  const articleUrl = fixturePhoto.content.sources[0]!.originalUrl;
+  media.sourceUrl = articleUrl;
   expect(media.originalUrl).toBeTruthy();
   fixturePhoto.extra.photoDetails[0]!.thumbnailRights = [
     {
@@ -211,8 +213,10 @@ it('keeps representative, original and page links behind independent rights appr
     text: expect.stringContaining('高解像度原版 ' + media.originalUrl),
   });
   expect(draft).toMatchObject({
-    text: expect.stringContaining('画像掲載元 ' + media.sourceUrl),
+    text: expect.stringContaining('公式記事・画像掲載元 ' + articleUrl),
   });
+  if (!draft || !('text' in draft)) throw new Error('Missing Telegram draft');
+  expect(draft.text.split(articleUrl)).toHaveLength(2);
   expect(draft).toMatchObject({
     text: expect.stringContaining(media.credit ?? 'missing-credit'),
   });
