@@ -17,12 +17,13 @@ let mf;
 let db;
 
 function planAt(at, priorPilotCollections, splitMeter) {
-  const slots = [15, 36, 57].map((offset) => ({
+  const structural = splitMeter === 'structural';
+  const slots = (structural ? [21, 48, 75] : [15, 36, 57]).map((offset) => ({
     at: at + offset * minute,
     variant: 'r10c',
   }));
-  const closeoutAt = at + 63 * minute;
-  const expiresAt = at + 66 * minute;
+  const closeoutAt = at + (structural ? 81 : 63) * minute;
+  const expiresAt = closeoutAt + 3 * minute;
   const manifest = {
     opensAt: at,
     expiresAt,
@@ -287,6 +288,86 @@ it('rolls back the full bootstrap if the terminal receipt or cumulative attempt 
   await expect(
     db.prepare('DELETE FROM r10c_supervisor_ticks').run(),
   ).rejects.toThrow('sealed schedule');
+}, 15_000);
+
+it('installs structural ticks once while retaining prior receipts and the fixed-table pilot count', async () => {
+  const previous = await close(start, 1);
+  const old = planAt(start + 90 * minute, 5, 'usage');
+  await rotateProtectedPilot(db, {
+    previous,
+    next: old.manifest,
+    crons: old.crons,
+    legacyGenerations: legacy,
+  });
+  await db
+    .prepare(
+      `INSERT INTO r10c_supervisor_usage VALUES(?,'d1',?,'old-account',1,2,'{"reads":38}')`,
+    )
+    .bind(old.manifest.slots[0].at, old.manifest.opensAt)
+    .run();
+  const closed = await close(old.manifest.opensAt, 1);
+  const structural = planAt(start + 180 * minute, 6, 'structural');
+  const first = await rotateProtectedPilot(db, {
+    previous: closed,
+    next: structural.manifest,
+    crons: structural.crons,
+    structural: true,
+  });
+  expect(first.ddl).toBe(2);
+  expect(
+    await db
+      .prepare('SELECT count(*) FROM r10c_supervisor_ticks')
+      .first('count(*)'),
+  ).toBe(31);
+  expect(
+    (
+      await db
+        .prepare('SELECT phase FROM r10c_supervisor_ticks ORDER BY at LIMIT 8')
+        .all()
+    ).results.map((x) => x.phase),
+  ).toEqual([
+    'plan',
+    'cron',
+    'traffic',
+    'queue',
+    'd1',
+    'storage',
+    'verify',
+    'claim',
+  ]);
+  const kept = await db
+    .prepare(
+      "SELECT value FROM r10c_pilot_evidence WHERE generation=? AND source='r10c_supervisor_usage'",
+    )
+    .bind(closed.opensAt)
+    .first('value');
+  expect(JSON.parse(kept).payload).toBe('{"reads":38}');
+  const cancelled = structural.manifest.opensAt - minute;
+  await db
+    .prepare(
+      'UPDATE r10c_campaign_control SET stopped_at=?,shutdown_verified_at=?',
+    )
+    .bind(cancelled, cancelled + 1)
+    .run();
+  const follow = planAt(start + 270 * minute, 6, 'structural');
+  const next = await rotateProtectedPilot(db, {
+    previous: {
+      opensAt: structural.manifest.opensAt,
+      stoppedAt: cancelled,
+      verifiedAt: cancelled + 1,
+    },
+    next: follow.manifest,
+    crons: follow.crons,
+    structural: true,
+  });
+  expect(next.ddl).toBe(0);
+  expect(
+    await db
+      .prepare(
+        'SELECT cumulative FROM r10c_retired_pilot ORDER BY generation DESC LIMIT 1',
+      )
+      .first('cumulative'),
+  ).toBe(6);
 }, 15_000);
 
 it('opens one 30-slot stability window only after three signed and settled Pilot results', async () => {
