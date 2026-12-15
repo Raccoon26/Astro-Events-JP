@@ -263,7 +263,7 @@ async function rotateClosedPilot(
   const usageLayout = await db
     .prepare(
       legacy
-        ? `SELECT instr(sql,"'storage'")=0 AS upgrade FROM sqlite_schema
+        ? `SELECT instr(sql,char(39)||'storage'||char(39))=0 AS upgrade FROM sqlite_schema
        WHERE type='table' AND name='r10c_supervisor_usage'`
         : `SELECT NOT EXISTS(SELECT 1 FROM (SELECT phase FROM ${ticks} ORDER BY at LIMIT 5)
        WHERE phase='storage') AS upgrade`,
