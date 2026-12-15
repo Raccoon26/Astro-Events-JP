@@ -6,6 +6,7 @@ import {
   type AccountReading,
   reserveCampaignSlot,
   stopCampaign,
+  type VerifiedPermit,
 } from './campaign';
 import { trialCollectionMs, trialStartDelayMs } from './timing';
 
@@ -58,15 +59,25 @@ export async function dispatchProtectedSlot(
   scheduledAt: number,
   account: AccountReading,
   clock = Date.now,
-  mode?: 'staged',
+  mode?: 'staged' | VerifiedPermit,
 ) {
   const now = clock();
+  const generation = typeof mode === 'object' ? mode.generation : undefined;
   // The staged supervisor has already checked this generation. The atomic UPDATE
   // below still checks expiry and the stop latch after the official CPU lookup.
-  if (mode !== 'staged' && (await sealClosedCampaign(db, now))) return false;
+  if (!mode && (await sealClosedCampaign(db, now))) return false;
   if (now < scheduledAt || now - scheduledAt > trialStartDelayMs) return false;
   const claim = await reserveCampaignSlot(db, scheduledAt, now, account, mode);
   if (!claim) {
+    if (generation !== undefined) {
+      await db
+        .prepare(`UPDATE r10c_campaign_control SET stopped=1,stopped_at=?1
+        WHERE id=1 AND opens_at=?2 AND stopped_at IS NULL
+        AND EXISTS(SELECT 1 FROM r10c_campaign_slots WHERE at=?3 AND claimed_at IS NULL)`)
+        .bind(clock(), generation, scheduledAt)
+        .run();
+      return false;
+    }
     if (mode === 'staged' && (await sealClosedCampaign(db, clock())))
       return false;
     const missed = await db
@@ -78,10 +89,16 @@ export async function dispatchProtectedSlot(
     return false;
   }
   if (clock() - scheduledAt > trialStartDelayMs) {
-    await stopCampaign(db, clock());
+    await stopCampaign(db, clock(), generation);
     return false;
   }
   try {
+    if (generation !== undefined)
+      return await sendProtected(db, queue, clock, {
+        slot: scheduledAt,
+        generation: now,
+        phase: 0,
+      });
     // The trial-only INSERT trigger arms the legacy rows in this same transaction.
     const stage = await db
       .prepare(`INSERT INTO r10br2_slots(ordinal,scheduled_at,started_at)
@@ -96,7 +113,7 @@ export async function dispatchProtectedSlot(
       phase: 0,
     });
   } catch {
-    await stopCampaign(db, clock());
+    await stopCampaign(db, clock(), generation);
     return false;
   }
 }

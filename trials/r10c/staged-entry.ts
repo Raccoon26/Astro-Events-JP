@@ -8,6 +8,7 @@ type Scope = {
   dbCount: number;
   processorVersion: string;
   fixtureVersion: string;
+  structural?: 1;
 };
 
 type StagedEnv = {
@@ -70,6 +71,24 @@ export default {
         const { readTrialUsagePart } = await import('./account-meter');
         return readTrialUsagePart(phase, scope, env);
       },
+      ...(scope.structural === 1
+        ? {
+            readStructural: async (phase) => {
+              const meter = await import('./account-meter');
+              if (phase === 'plan') return meter.readTrialPlan(scope, env);
+              if (phase === 'cron') return meter.readTrialCron(scope, env);
+              return meter.readTrialUsagePart(
+                phase,
+                scope,
+                env,
+                Date.now,
+                fetch,
+                true,
+                true,
+              );
+            },
+          }
+        : {}),
       shutdown: async () => {
         if (!env.R10C_EDITOR) throw Error('SHUTDOWN_NOT_CONFIGURED');
         const { shutdownStagedTrial } = await import('./control-plane');

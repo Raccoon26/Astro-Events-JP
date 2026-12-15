@@ -111,12 +111,18 @@ type StorageRow = {
   sampleInterval: number;
 };
 
-function storageFor(rows: readonly StorageRow[], now: number, scope: Scope) {
+function storageFor(
+  rows: readonly StorageRow[],
+  now: number,
+  scope: Scope,
+  includeAge: boolean,
+) {
   requireValue(
     Array.isArray(rows) && rows.length > 0 && rows.length < 120,
     'storage-coverage',
   );
   const seen = new Map<string, number>();
+  let oldestAt = now;
   for (const row of rows) {
     const at = /^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d$/.test(row.timestamp)
       ? Date.parse(row.timestamp.replace(' ', 'T') + 'Z')
@@ -130,8 +136,10 @@ function storageFor(rows: readonly StorageRow[], now: number, scope: Scope) {
         now - at <= storageLookback,
       'storage-sample',
     );
-    if (!seen.has(row.databaseId))
+    if (!seen.has(row.databaseId)) {
       seen.set(row.databaseId, row.databaseSizeBytes);
+      oldestAt = Math.min(oldestAt, at);
+    }
   }
   const trialDbBytes = seen.get(scope.db);
   requireValue(
@@ -145,7 +153,12 @@ function storageFor(rows: readonly StorageRow[], now: number, scope: Scope) {
       trialDbBytes < trialStorageLimit,
     'storage-cap',
   );
-  return { accountDbBytes: total, projectDbBytes: total, trialDbBytes };
+  return {
+    accountDbBytes: total,
+    projectDbBytes: total,
+    trialDbBytes,
+    ...(includeAge ? { oldestAt } : {}),
+  };
 }
 
 type Limit = {
@@ -182,17 +195,46 @@ export async function readTrialProfile(
   clock = Date.now,
   fetcher = fetch,
 ): Promise<AccountProfile> {
+  const [plan, schedule] = await Promise.all([
+    readTrialPlan(scope, env, clock, fetcher),
+    readTrialCron(scope, env, clock, fetcher),
+  ]);
+  return { ...plan, cron: schedule.cron };
+}
+
+export async function readTrialCron(
+  scope: Scope,
+  env: MeterEnv,
+  clock = Date.now,
+  fetcher = fetch,
+) {
   verifyScope(scope);
   const measuredAt = clock();
-  const [limit, subs, cron] = await Promise.all([
-    get<Limit>('/observability/usage/limit', env.R10C_OBS, fetcher),
-    get<Subscription[]>('/subscriptions', env.R10C_READ, fetcher),
-    countCrons(env.R10C_READ, fetcher),
-  ]);
+  const cron = await countCrons(env.R10C_READ, fetcher);
+  assertFreshProfile(measuredAt, clock());
+  return { measuredAt, cron };
+}
+
+function assertFreshProfile(measuredAt: number, now: number) {
   requireValue(
-    clock() - measuredAt < 12_000 && utcDay(measuredAt) === utcDay(clock()),
+    now - measuredAt < 12_000 && utcDay(measuredAt) === utcDay(now),
     'stale-meter',
   );
+}
+
+export async function readTrialPlan(
+  scope: Scope,
+  env: MeterEnv,
+  clock = Date.now,
+  fetcher = fetch,
+) {
+  verifyScope(scope);
+  const measuredAt = clock();
+  const [limit, subs] = await Promise.all([
+    get<Limit>('/observability/usage/limit', env.R10C_OBS, fetcher),
+    get<Subscription[]>('/subscriptions', env.R10C_READ, fetcher),
+  ]);
+  assertFreshProfile(measuredAt, clock());
   requireValue(
     limit?.plan === 'free' &&
       limit.status === 'normal' &&
@@ -211,7 +253,7 @@ export async function readTrialProfile(
       ),
     'subscription',
   );
-  return { measuredAt, plan: 'free', cron };
+  return { measuredAt, plan: 'free' as const };
 }
 
 /** Same UTC day, account-wide totals. Conflicting estimates never lower a reservation. */
@@ -278,7 +320,7 @@ export type UsageParts = {
   storage: Pick<
     UsageReading,
     'measuredAt' | 'accountDbBytes' | 'projectDbBytes' | 'trialDbBytes'
-  >;
+  > & { oldestAt?: number };
 };
 
 export async function readTrialUsagePart<K extends keyof UsageParts>(
@@ -288,6 +330,7 @@ export async function readTrialUsagePart<K extends keyof UsageParts>(
   clock = Date.now,
   fetcher = fetch,
   reconcileD1 = true,
+  includeStorageAge = false,
 ): Promise<UsageParts[K]> {
   verifyScope(scope);
   const measuredAt = clock();
@@ -396,7 +439,10 @@ export async function readTrialUsagePart<K extends keyof UsageParts>(
           },
         });
         requireValue(storage.rows === storage.data?.length, 'storage-count');
-        return { measuredAt, ...storageFor(storage.data, measuredAt, scope) };
+        return {
+          measuredAt,
+          ...storageFor(storage.data, measuredAt, scope, includeStorageAge),
+        };
       }
       default:
         throw Error('USAGE_PART_UNKNOWN');

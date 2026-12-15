@@ -1,4 +1,8 @@
-import { type InvocationEvidence, settleCampaignSlot } from './campaign';
+import {
+  type InvocationEvidence,
+  type SettlementFence,
+  settleCampaignSlot,
+} from './campaign';
 import { trialCollectionMs, trialStartDelayMs } from './timing';
 
 const roster = [
@@ -122,7 +126,7 @@ export async function verifyControlInvocations(
 ) {
   if (
     ticks.length < 1 ||
-    ticks.length > 5 ||
+    ticks.length > 6 ||
     ticks.some(
       ([scheduledAt, recordedAt], index) =>
         !metric(scheduledAt) ||
@@ -179,8 +183,10 @@ export async function settleFromAnalytics(
     completedAt: number;
     build: string;
     verifiedQuarantine: boolean;
+    fence?: SettlementFence;
   },
   versions: InvocationVersions,
+  settlementClock?: () => number,
 ) {
   const { scheduledAt, startedAt, completedAt, build, verifiedQuarantine } =
     receipt;
@@ -217,11 +223,14 @@ export async function settleFromAnalytics(
     scheduledAt,
   );
   if (!invocations) return false;
-  return settleCampaignSlot(db, now, {
+  const at = settlementClock?.() ?? now;
+  if (receipt.fence && (at < now || at > receipt.fence.deadline)) return false;
+  return settleCampaignSlot(db, at, {
     scheduledAt,
     build,
     invocations,
     verifiedQuarantine,
+    ...(receipt.fence ? { fence: receipt.fence } : {}),
   });
 }
 

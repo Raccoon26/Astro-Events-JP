@@ -40,6 +40,7 @@ const ticks = 'r10c_supervisor_ticks';
 type RotationScope = {
   previous: { opensAt: number; stoppedAt: number; verifiedAt: number };
   crons: Readonly<Record<string, string>>;
+  structural?: true;
 };
 
 export type PilotRotation = RotationScope & {
@@ -187,7 +188,7 @@ async function rotateClosedPilot(
     next.closeoutAt,
     next.expiresAt,
     crons,
-    'usage',
+    plan.structural ? 'structural' : 'usage',
   );
 
   // Legacy archive inventory is checked once. Later rotations use the indexed
@@ -209,15 +210,15 @@ async function rotateClosedPilot(
          WHERE r.generation=(SELECT MAX(generation) FROM ${retired}) AND r.successor=?2 AND p.opens_at=?2)`;
 
   const tables = Object.entries(activeTables);
-  // Three slots, at most 25 ticks, 12 usage receipts or 6 fixture receipts.
+  // Three slots, at most 31 ticks, 18 usage receipts or 6 fixture receipts.
   // Use a bounded count before copying a generation.
   const tableBounds = tables
     .map(([name]) => {
       const cap =
         name === ticks
-          ? 25
+          ? 31
           : name === 'r10c_supervisor_usage'
-            ? 12
+            ? 18
             : name === 'r10c_fixture_receipts'
               ? 6
               : name.endsWith('_control')
@@ -259,14 +260,15 @@ async function rotateClosedPilot(
 
   const bootstrap = legacy ? await bootstrapPilotHistory(db, opensAt) : null;
   // A post-upgrade schedule is sealed atomically with its receipt layout.
-  // Inspect only the first five ticks of an already rotated generation.
+  // Inspect only the first eight ticks of an already rotated generation.
+  const layoutPhase = plan.structural ? 'plan' : 'storage';
   const usageLayout = await db
     .prepare(
       legacy
-        ? `SELECT instr(sql,char(39)||'storage'||char(39))=0 AS upgrade FROM sqlite_schema
+        ? `SELECT instr(sql,char(39)||'${layoutPhase}'||char(39))=0 AS upgrade FROM sqlite_schema
        WHERE type='table' AND name='r10c_supervisor_usage'`
-        : `SELECT NOT EXISTS(SELECT 1 FROM (SELECT phase FROM ${ticks} ORDER BY at LIMIT 5)
-       WHERE phase='storage') AS upgrade`,
+        : `SELECT NOT EXISTS(SELECT 1 FROM (SELECT phase FROM ${ticks} ORDER BY at LIMIT 8)
+       WHERE phase='${layoutPhase}') AS upgrade`,
     )
     .all<{ upgrade: number }>();
   const needsStoragePhase = usageLayout.results[0]?.upgrade === 1;

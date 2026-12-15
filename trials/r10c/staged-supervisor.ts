@@ -3,8 +3,14 @@ import type { TrialQueueEnv } from '../../src/unattended/trial-queue-scheduler';
 import type { AccountProfile } from './account-meter';
 import { type AccountReading, stopCampaign } from './campaign';
 import type { InvocationVersions } from './invocations';
-import { trialMinuteMs, trialStartDelayMs } from './timing';
-import type { UsageEvidence, UsagePhase, UsageReader } from './usage-receipts';
+import { structuralOffsets, trialMinuteMs, trialStartDelayMs } from './timing';
+import type {
+  StructuralPhase,
+  StructuralReader,
+  UsageEvidence,
+  UsagePhase,
+  UsageReader,
+} from './usage-receipts';
 
 const offset = 3 * trialMinuteMs;
 const dayMs = 24 * 60 * trialMinuteMs;
@@ -19,6 +25,7 @@ type Input = {
     AccountReading | Omit<AccountReading, 'plan' | 'cron'>
   >;
   readUsage?: UsageReader;
+  readStructural?: (phase: StructuralPhase) => ReturnType<StructuralReader>;
   readProfile?(): Promise<AccountProfile>;
   shutdown(): Promise<'prepared' | 'verified' | 'unverified' | 'ineligible'>;
   closeoutProbe?: boolean;
@@ -374,7 +381,14 @@ export async function superviseStagedTick(
     .all<{
       at: number;
       slot: number;
-      phase: 'profile' | 'claim' | 'meter' | 'settle' | 'stop' | UsagePhase;
+      phase:
+        | 'profile'
+        | 'claim'
+        | 'meter'
+        | 'settle'
+        | 'stop'
+        | 'verify'
+        | StructuralPhase;
       expires_at: number;
       stopped: number;
       stopped_at: number | null;
@@ -402,9 +416,13 @@ export async function superviseStagedTick(
   if (
     input.meterProbe &&
     (control.stopped_at !== null ||
-      (input.readUsage
-        ? tick.phase !== 'd1' && tick.phase !== 'storage'
-        : tick.phase !== 'profile' && tick.phase !== 'meter'))
+      (input.readStructural
+        ? !['plan', 'cron', 'traffic', 'queue', 'storage', 'd1'].includes(
+            tick.phase,
+          )
+        : input.readUsage
+          ? tick.phase !== 'd1' && tick.phase !== 'storage'
+          : tick.phase !== 'profile' && tick.phase !== 'meter'))
   )
     return 'ignored';
   if (control.stopped_at !== null) return input.shutdown();
@@ -413,10 +431,32 @@ export async function superviseStagedTick(
     if (now < control.expires_at && at !== control.closeout_at)
       return 'ignored';
     if (input.meterProbe) return 'ignored';
-    await stopCampaign(input.db, clock());
+    await stopCampaign(input.db, clock(), generation);
     return 'stopped';
   }
   try {
+    if (
+      input.readStructural &&
+      (usagePhase || tick.phase === 'plan' || tick.phase === 'cron')
+    ) {
+      const phase = tick.phase as StructuralPhase;
+      const { writeUsageReceipt, usageTables, usageProbeTables } = await import(
+        './usage-receipts'
+      );
+      return (await writeUsageReceipt(
+        input.db,
+        input.meterProbe ? usageProbeTables : usageTables,
+        input.readStructural,
+        phase,
+        generation,
+        tick.slot,
+        at,
+        clock,
+        structuralOffsets[phase],
+      ))
+        ? 'metered'
+        : 'ignored';
+    }
     if (usagePhase) {
       if (!input.readUsage) throw Error('USAGE_READER_MISSING');
       const { writeUsageReceipt, usageTables, usageProbeTables } = await import(
@@ -444,33 +484,88 @@ export async function superviseStagedTick(
         ? 'metered'
         : 'ignored';
     if (tick.phase === 'claim')
-      return (await claim(input, generation, tick.slot, clock))
-        ? 'claimed'
+      if (input.readStructural) {
+        if (!input.queue) throw Error('QUEUE_NOT_CONFIGURED');
+        const { claimStructuralPermit } = await import('./structural-permit');
+        return (await claimStructuralPermit(
+          {
+            db: input.db,
+            analytics: input.analytics,
+            version: input.versions.r10c['astro-r10br2-trial'],
+            generation,
+            slot: tick.slot,
+            clock,
+          },
+          input.queue,
+        ))
+          ? 'claimed'
+          : 'ignored';
+      } else {
+        return (await claim(input, generation, tick.slot, clock))
+          ? 'claimed'
+          : 'ignored';
+      }
+    if (tick.phase === 'verify' && input.readStructural) {
+      const { verifyStructuralPermit } = await import('./structural-permit');
+      return (await verifyStructuralPermit({
+        db: input.db,
+        analytics: input.analytics,
+        version: input.versions.r10c['astro-r10br2-trial'],
+        generation,
+        slot: tick.slot,
+        clock,
+      }))
+        ? 'verified'
         : 'ignored';
+    }
     const current = await input.db
       .prepare(`UPDATE r10c_supervisor_meter
       SET settlement_started_at=?2 WHERE slot=?3 AND generation=?1
       AND settlement_started_at IS NULL
       AND EXISTS (SELECT 1 FROM r10c_campaign_control WHERE id=1 AND ${open})
       AND EXISTS (SELECT 1 FROM r10c_campaign_slots WHERE at=?3 AND claimed_at IS NOT NULL AND settled_at IS NULL)
-      RETURNING (SELECT ordinal FROM r10c_campaign_slots WHERE at=?3) AS ordinal`)
+      RETURNING (SELECT json_object('claimedAt',s.claimed_at,'build',s.build,'variant',s.variant,
+        'completedAt',r.completed_at,'result',r.result,'final',s.ordinal=(SELECT MAX(ordinal) FROM r10c_campaign_slots))
+        FROM r10c_campaign_slots s LEFT JOIN r10br4_result r ON r.slot=s.at WHERE s.at=?3) AS proof`)
       .bind(generation, now, tick.slot)
-      .first<{ ordinal: number }>();
-    if (!current) return 'ignored';
-    const { settlePredecessor } = await import('./invocations');
-    const { sealClosedCampaign } = await import('./dispatch');
+      .first<{ proof: string | null }>();
+    if (!current?.proof) return 'ignored';
+    const { claimedAt, completedAt, build, variant, result, final } =
+      JSON.parse(current.proof) as {
+        claimedAt: number;
+        completedAt: number | null;
+        build: string;
+        variant: 'br6' | 'r10c';
+        result: string | null;
+        final: number;
+      };
+    const { settleFromAnalytics } = await import('./invocations');
     if (
-      !(await settlePredecessor(
-        current.ordinal,
+      completedAt === null ||
+      result !== 'signed-quarantine' ||
+      !(await settleFromAnalytics(
         input.db,
         input.analytics,
-        input.versions,
+        clock(),
+        {
+          scheduledAt: tick.slot,
+          startedAt: claimedAt,
+          completedAt,
+          build,
+          verifiedQuarantine: true,
+          fence: {
+            generation,
+            claimedAt,
+            final: final === 1,
+            deadline: at + trialStartDelayMs,
+          },
+        },
+        input.versions[variant],
         clock,
       )) ||
       clock() - at > trialStartDelayMs
     )
       throw Error('SETTLEMENT_UNAVAILABLE');
-    await sealClosedCampaign(input.db, clock());
     return 'settled';
   } catch {
     if (input.meterProbe) {
@@ -479,7 +574,7 @@ export async function superviseStagedTick(
           WHERE id=1 AND opens_at=? AND stopped_at IS NULL`)
         .bind(clock(), generation)
         .run();
-    } else await stopCampaign(input.db, clock());
+    } else await stopCampaign(input.db, clock(), generation);
     return 'stopped';
   }
 }

@@ -1,12 +1,25 @@
 import planEvidence from '../../data/cloudflare-plan-evidence.json';
 import type { AccountProfile, UsageParts } from './account-meter';
 import type { AccountReading } from './campaign';
-import { splitProfileOffset, trialStartDelayMs, usageOffsets } from './timing';
+import {
+  splitProfileOffset,
+  structuralOffsets,
+  trialStartDelayMs,
+  usageOffsets,
+} from './timing';
 
 export type UsagePhase = keyof UsageParts;
 export type UsageReader = <K extends UsagePhase>(
   phase: K,
 ) => Promise<UsageParts[K]>;
+type StructuralParts = UsageParts & {
+  plan: Pick<AccountProfile, 'plan' | 'measuredAt'>;
+  cron: Pick<AccountProfile, 'cron' | 'measuredAt'>;
+};
+export type StructuralPhase = keyof StructuralParts;
+export type StructuralReader = <K extends StructuralPhase>(
+  phase: K,
+) => Promise<StructuralParts[K]>;
 
 export const usageTables = {
   control: 'r10c_campaign_control',
@@ -45,19 +58,22 @@ function validReading(
   );
 }
 
-export async function writeUsageReceipt(
+export async function writeUsageReceipt<K extends StructuralPhase>(
   db: D1Database,
   tables: typeof usageTables,
-  read: UsageReader,
-  phase: UsagePhase,
+  read: (phase: K) => Promise<StructuralParts[K]>,
+  phase: K,
   generation: number,
   slot: number,
   at: number,
   clock: () => number,
+  expectedOffset = phase === 'plan' || phase === 'cron'
+    ? structuralOffsets[phase]
+    : usageOffsets[phase as UsagePhase],
 ) {
   const start = clock();
   if (
-    at !== slot - usageOffsets[phase] ||
+    at !== slot - expectedOffset ||
     utcDay(at) !== utcDay(slot) ||
     start < at ||
     start - at > trialStartDelayMs
@@ -90,6 +106,78 @@ export async function writeUsageReceipt(
     .bind(...args, end, JSON.stringify(reading))
     .run();
   return result.meta.changes === 1;
+}
+
+export function combineStructuralEvidence(
+  rows: readonly {
+    phase: StructuralPhase;
+    started_at: number;
+    recorded_at: number;
+    payload: string;
+  }[],
+  slot: number,
+) {
+  const entries = new Map(rows.map((row) => [row.phase, row]));
+  if (rows.length !== 6 || entries.size !== 6)
+    throw Error('STRUCTURAL_EVIDENCE_MISSING');
+  const ticks: [number, number][] = [];
+  function part<K extends StructuralPhase>(phase: K): StructuralParts[K] {
+    const row = entries.get(phase);
+    const at = slot - structuralOffsets[phase];
+    if (!row || row.recorded_at >= slot || utcDay(at) !== utcDay(slot))
+      throw Error('STRUCTURAL_EVIDENCE_MISSING');
+    const reading: StructuralParts[K] = JSON.parse(row.payload);
+    if (!validReading(reading, at, row.started_at, row.recorded_at))
+      throw Error('STRUCTURAL_EVIDENCE_STALE');
+    ticks.push([at, row.started_at]);
+    return reading;
+  }
+  const { plan } = part('plan');
+  const { cron } = part('cron');
+  const { requests, telemetryBytes } = part('traffic');
+  const { queueOps, queueBacklog } = part('queue');
+  const { reads, writes, measuredAt } = part('d1');
+  const {
+    accountDbBytes,
+    projectDbBytes,
+    trialDbBytes,
+    oldestAt,
+    measuredAt: storageAt,
+  } = part('storage');
+  if (
+    plan !== 'free' ||
+    ![
+      cron,
+      requests,
+      telemetryBytes,
+      queueOps,
+      queueBacklog,
+      reads,
+      writes,
+      accountDbBytes,
+      projectDbBytes,
+      trialDbBytes,
+    ].every(count) ||
+    !count(oldestAt) ||
+    oldestAt > storageAt ||
+    storageAt - oldestAt > 15 * 60_000
+  )
+    throw Error('STRUCTURAL_EVIDENCE_INVALID');
+  const reading: AccountReading = {
+    plan,
+    cron,
+    requests,
+    telemetryBytes,
+    queueOps,
+    queueBacklog,
+    reads,
+    writes,
+    measuredAt,
+    accountDbBytes,
+    projectDbBytes,
+    trialDbBytes,
+  };
+  return { reading, ticks, oldestAt };
 }
 
 type PartRow = {

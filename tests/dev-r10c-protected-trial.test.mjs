@@ -577,12 +577,22 @@ async function staged({
   missing = false,
   split = false,
   meterProbe = false,
+  duringControlQuery,
 } = {}) {
   const h = await harness();
   const stagedSlots = (
-    split === 'usage' ? [15, 36, 57] : split ? [6, 21, 36] : [3, 18, 33]
+    split === 'structural'
+      ? [21, 48, 75]
+      : split === 'usage'
+        ? [15, 36, 57]
+        : split
+          ? [6, 21, 36]
+          : [3, 18, 33]
   ).map((minute) => start + minute * 60_000);
-  const closeout = start + (split === 'usage' ? 63 : split ? 42 : 39) * 60_000;
+  const closeout =
+    start +
+    (split === 'structural' ? 81 : split === 'usage' ? 63 : split ? 42 : 39) *
+      60_000;
   const expires = closeout + 180_000;
   for (const [i, at] of [...stagedSlots.entries()].reverse()) {
     await db
@@ -591,7 +601,8 @@ async function staged({
       .run();
   }
   await db.prepare(supervisorMeterSchema).run();
-  if (split === 'usage') await db.prepare(usageReceiptSchema).run();
+  if (split === 'usage' || split === 'structural')
+    await db.prepare(usageReceiptSchema).run();
   await db
     .prepare(
       'UPDATE r10c_campaign_control SET stopped=1,expires_at=?,closeout_at=?',
@@ -652,11 +663,21 @@ async function staged({
     cron: 2,
     measuredAt: time,
   }));
+  const readStructural = vi.fn(async (phase) => {
+    if (phase === 'plan') return { measuredAt: time, plan: 'free' };
+    if (phase === 'cron') return { measuredAt: time, cron: 2 };
+    const row = await readUsage(phase);
+    return phase === 'storage' ? { ...row, oldestAt: time - 600_000 } : row;
+  });
   const shutdown = vi.fn(async () => 'verified');
   const query = vi.fn(async ({ query, params }) => {
     const scheduled = Date.parse(params.start);
-    if (query.includes('LIMIT 6')) {
-      const data = [0, 3, 6, 9, 12].map((min) => {
+    await duringControlQuery?.(query, scheduled);
+    if (query.includes('LIMIT 6') || query.includes('LIMIT 7')) {
+      const offsets = query.includes('LIMIT 7')
+        ? [0, 3, 6, 9, 12, 15]
+        : [0, 3, 6, 9, 12];
+      const data = offsets.map((min) => {
         const at = scheduled + min * 60_000;
         return {
           ...officialRows(at)[0],
@@ -689,6 +710,7 @@ async function staged({
         analytics: { query },
         versions: { br6: scriptVersions, r10c: scriptVersions },
         ...(split === 'usage' ? { readUsage } : { readAccount }),
+        ...(split === 'structural' ? { readStructural } : {}),
         ...(split ? { readProfile } : {}),
         shutdown,
       },
@@ -714,6 +736,64 @@ async function staged({
     shutdown,
   };
 }
+
+it.each([
+  'complete',
+  'missing-cron',
+  'high-verifier-cpu',
+  'permit-changed',
+  'stop-during-check',
+])(
+  'fences the structural claim across the independent verifier and reservation (%s)',
+  async (mode) => {
+    const verification = start + 18 * 60_000;
+    const s = await staged({
+      split: 'structural',
+      invalidControlAt: mode === 'high-verifier-cpu' ? verification : null,
+      duringControlQuery: async (query, scheduled) => {
+        if (scheduled !== verification || !query.includes('LIMIT 2')) return;
+        if (mode === 'permit-changed')
+          await db
+            .prepare("UPDATE r10c_supervisor_meter SET payload='{}'")
+            .run();
+        if (mode === 'stop-during-check')
+          await db
+            .prepare('UPDATE r10c_campaign_control SET stopped=1,stopped_at=?')
+            .bind(time)
+            .run();
+      },
+    });
+    for (const min of [0, 3, 6, 9, 12, 15]) {
+      if (mode === 'missing-cron' && min === 3) continue;
+      expect(await s.run(start + min * 60_000)).toBe('metered');
+    }
+    expect(await s.run(verification)).toBe(
+      mode === 'missing-cron' ? 'stopped' : 'verified',
+    );
+    expect(s.h.pending).toHaveLength(0);
+    const [slot] = s.stagedSlots;
+    if (mode === 'complete') {
+      expect((await Promise.all([s.run(slot), s.run(slot)])).sort()).toEqual([
+        'claimed',
+        'ignored',
+      ]);
+    } else if (mode !== 'missing-cron') await s.run(slot);
+    expect(s.h.pending).toHaveLength(mode === 'complete' ? 1 : 0);
+    const claimed = await db
+      .prepare('SELECT claimed_at FROM r10c_campaign_slots WHERE at=?')
+      .bind(slot)
+      .first('claimed_at');
+    expect(claimed !== null).toBe(mode === 'complete');
+    if (mode === 'complete') {
+      expect(await s.run(slot)).toBe('ignored');
+      await s.finish();
+      expect(await s.run(slot + 180_000)).toBe('settled');
+    } else {
+      expect(await stopped('r10br2_control')).toBe(1);
+    }
+  },
+  15_000,
+);
 
 it.each(['complete', 'missing', 'storage-cpu', 'd1-cpu'])(
   'joins four independent usage receipts before admitting a slot (%s)',

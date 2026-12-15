@@ -9,6 +9,14 @@ export const usageOffsets = {
   storage: controlTickMs,
 } as const;
 export const splitProfileOffset = 5 * controlTickMs;
+export const structuralOffsets = {
+  plan: 7 * controlTickMs,
+  cron: 6 * controlTickMs,
+  traffic: 5 * controlTickMs,
+  queue: 4 * controlTickMs,
+  d1: 3 * controlTickMs,
+  storage: 2 * controlTickMs,
+} as const;
 
 /** Resolve the declared UTC tick even when the provider crosses a minute. */
 export function resolveTrialTick(

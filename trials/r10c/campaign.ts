@@ -1,3 +1,4 @@
+import planEvidence from '../../data/cloudflare-plan-evidence.json';
 import { DAILY_BUDGET } from '../../src/budget';
 import { trialCollectionMs, trialMinuteMs, trialStartDelayMs } from './timing';
 
@@ -24,6 +25,18 @@ export const stagedSlotReservation = {
   queueOps: 16,
   telemetryBytes: 185_000,
 } as const satisfies Record<Metric, number>;
+export const structuralSlotReservation = {
+  ...stagedSlotReservation,
+  requests: 17,
+  reads: 315,
+  writes: 100,
+  telemetryBytes: 210_000,
+} as const;
+export type VerifiedPermit = {
+  generation: number;
+  verifiedAt: number;
+  payload: string;
+};
 type Variant = 'br6' | 'r10c';
 type Slot = { at: number; variant: Variant };
 type PilotScope =
@@ -78,7 +91,7 @@ export const supervisorMeterSchema = `CREATE TABLE r10c_supervisor_meter(
 
 export const usageReceiptSchema = `CREATE TABLE r10c_supervisor_usage(
   slot INTEGER NOT NULL REFERENCES r10c_campaign_slots(at),
-  phase TEXT NOT NULL CHECK(phase IN('traffic','queue','storage','d1')),
+  phase TEXT NOT NULL CHECK(phase IN('plan','cron','traffic','queue','storage','d1')),
   generation INTEGER NOT NULL, account TEXT NOT NULL, started_at INTEGER NOT NULL,
   recorded_at INTEGER, payload TEXT, PRIMARY KEY(slot,phase)
 )`;
@@ -179,12 +192,16 @@ const active =
   'EXISTS (SELECT 1 FROM r10c_campaign_control WHERE id=1 AND stopped=0 AND stopped_at IS NULL AND opens_at<=?1 AND expires_at>?1)';
 
 /** Terminal for this manifest, including after a restart or a stale enable. */
-export async function stopCampaign(db: D1Database, now: number) {
+export async function stopCampaign(
+  db: D1Database,
+  now: number,
+  generation?: number,
+) {
   if (!count(now)) throw Error('INVALID_CAMPAIGN_CLOCK');
   await db
     .prepare(`UPDATE r10c_campaign_control SET stopped=1, stopped_at=?1
-      WHERE id=1 AND stopped_at IS NULL`)
-    .bind(now)
+      WHERE id=1 AND stopped_at IS NULL${generation === undefined ? '' : ' AND opens_at=?2'}`)
+    .bind(now, ...(generation === undefined ? [] : [generation]))
     .run();
 }
 
@@ -194,7 +211,7 @@ export async function reserveCampaignSlot(
   scheduledAt: number,
   now: number,
   account: AccountReading,
-  mode?: 'staged',
+  mode?: 'staged' | VerifiedPermit,
 ) {
   if (
     !count(now) ||
@@ -224,7 +241,11 @@ export async function reserveCampaignSlot(
   for (const key of Object.keys(limits) as Metric[]) {
     const [baselineReservation, accountStop] = limits[key];
     const reservation =
-      mode === 'staged' ? stagedSlotReservation[key] : baselineReservation;
+      typeof mode === 'object'
+        ? structuralSlotReservation[key]
+        : mode === 'staged'
+          ? stagedSlotReservation[key]
+          : baselineReservation;
     if (!count(account[key])) return null;
     reservationsAvailable = Math.min(
       reservationsAvailable,
@@ -235,17 +256,51 @@ export async function reserveCampaignSlot(
 
   // A settled predecessor is mandatory. Its contiguous prefix makes the
   // immutable day ordinal equal to the number of reservations including this one.
-  const claim = await db
+  const statement = db
     .prepare(`UPDATE r10c_campaign_slots AS s SET claimed_at=?1
     WHERE at=?2 AND claimed_at IS NULL AND ${active}
       AND (s.ordinal=1 OR EXISTS (
         SELECT 1 FROM r10c_campaign_slots p WHERE p.ordinal=s.ordinal-1 AND p.settled_at IS NOT NULL
       ))
-      AND s.day_ordinal<=?3
+      AND s.day_ordinal<=?3${
+        typeof mode === 'object'
+          ? `
+      AND EXISTS(SELECT 1 FROM r10c_campaign_control WHERE id=1 AND opens_at=?4)
+      AND EXISTS(SELECT 1 FROM r10c_supervisor_meter WHERE slot=s.at AND generation=?4
+        AND recorded_at=?5 AND payload=?6 AND account=?7)`
+          : ''
+      }
     RETURNING ordinal,variant,build`)
-    .bind(now, scheduledAt, reservationsAvailable)
-    .first<{ ordinal: number; variant: Variant; build: string }>();
-  return claim;
+    .bind(
+      now,
+      scheduledAt,
+      reservationsAvailable,
+      ...(typeof mode === 'object'
+        ? [
+            mode.generation,
+            mode.verifiedAt,
+            mode.payload,
+            planEvidence.accountId,
+          ]
+        : []),
+    );
+  type Claim = { ordinal: number; variant: Variant; build: string };
+  if (typeof mode !== 'object') return statement.first<Claim>();
+  // Both statements share a D1 transaction. Only this batch's successful
+  // reservation can arm the shadow collection row and its stage trigger.
+  const [reservation, arm] = await db.batch([
+    statement,
+    db
+      .prepare(`INSERT INTO r10br2_slots(ordinal,scheduled_at,started_at)
+      SELECT ordinal,at,claimed_at FROM r10c_campaign_slots
+      WHERE at=?1 AND claimed_at=?2 AND changes()=1
+      RETURNING ordinal`)
+      .bind(scheduledAt, now),
+  ]);
+  const claim = reservation?.results[0] as Claim | undefined;
+  if (claim && arm?.results.length !== 1)
+    throw Error('STRUCTURAL_STAGE_NOT_ARMED');
+  return claim ?? null;
 }
 
 const phases = [
@@ -264,6 +319,12 @@ export type InvocationEvidence = {
   requests: number;
   status: 'ok' | 'error';
 };
+export type SettlementFence = {
+  generation: number;
+  claimedAt: number;
+  final: boolean;
+  deadline: number;
+};
 
 /** Trusted analytics adapter input. Missing telemetry never approves the next slot. */
 export async function settleCampaignSlot(
@@ -274,6 +335,7 @@ export async function settleCampaignSlot(
     build: string;
     invocations: readonly InvocationEvidence[];
     verifiedQuarantine: boolean;
+    fence?: SettlementFence;
   },
 ) {
   if (!count(now) || !count(proof.scheduledAt) || now < proof.scheduledAt)
@@ -291,8 +353,13 @@ export async function settleCampaignSlot(
     )
   )
     return false;
-  const claimed =
-    'at=?2 AND build=?3 AND claimed_at IS NOT NULL AND claimed_at<=?1 AND settled_at IS NULL';
+  const claimed = `at=?2 AND build=?3 AND claimed_at IS NOT NULL AND claimed_at<=?1 AND settled_at IS NULL${proof.fence ? ' AND claimed_at=?4 AND EXISTS(SELECT 1 FROM r10c_campaign_control WHERE id=1 AND opens_at=?5)' : ''}`;
+  const args = [
+    now,
+    proof.scheduledAt,
+    proof.build,
+    ...(proof.fence ? [proof.fence.claimedAt, proof.fence.generation] : []),
+  ];
   if (
     !proof.verifiedQuarantine ||
     proof.invocations.some(
@@ -303,14 +370,31 @@ export async function settleCampaignSlot(
       .prepare(`UPDATE r10c_campaign_control SET stopped=1,stopped_at=?1
       WHERE id=1 AND stopped_at IS NULL
         AND EXISTS (SELECT 1 FROM r10c_campaign_slots WHERE ${claimed})`)
-      .bind(now, proof.scheduledAt, proof.build)
+      .bind(...args)
       .run();
     return false;
   }
-  const result = await db
+  const update = db
     .prepare(`UPDATE r10c_campaign_slots SET settled_at=?1
     WHERE ${claimed} AND ${active}`)
-    .bind(now, proof.scheduledAt, proof.build)
-    .run();
+    .bind(...args);
+  if (proof.fence?.final) {
+    const [result] = await db.batch([
+      update,
+      db
+        .prepare(`UPDATE r10c_campaign_control SET stopped=1,stopped_at=?1
+      WHERE id=1 AND opens_at=?2 AND stopped=0 AND stopped_at IS NULL AND EXISTS (
+        SELECT 1 FROM r10c_campaign_slots WHERE at=?3 AND claimed_at=?4 AND settled_at=?1
+        AND ordinal=(SELECT MAX(ordinal) FROM r10c_campaign_slots))`)
+        .bind(
+          now,
+          proof.fence.generation,
+          proof.scheduledAt,
+          proof.fence.claimedAt,
+        ),
+    ]);
+    return result?.meta.changes === 1;
+  }
+  const result = await update.run();
   return result.meta.changes === 1;
 }

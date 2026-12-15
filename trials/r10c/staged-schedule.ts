@@ -2,6 +2,7 @@ import { maxCampaignSlots } from './campaign';
 import {
   controlTickMs,
   splitProfileOffset,
+  structuralOffsets,
   trialMinuteMs,
   trialStartDelayMs,
   usageOffsets,
@@ -15,6 +16,9 @@ type Tick = Readonly<{
     | 'profile'
     | 'meter'
     | keyof typeof usageOffsets
+    | 'plan'
+    | 'cron'
+    | 'verify'
     | 'claim'
     | 'settle'
     | 'stop';
@@ -26,7 +30,7 @@ export function supervisorTicks(
   opensAt: number,
   closeoutAt: number,
   expiresAt: number,
-  splitMeter: boolean | 'usage' = false,
+  splitMeter: boolean | 'usage' | 'structural' = false,
 ) {
   if (
     !slots.length ||
@@ -38,7 +42,11 @@ export function supervisorTicks(
     throw Error('INVALID_SUPERVISOR_MANIFEST');
   const ticks: Tick[] = [];
   const firstOffset =
-    splitMeter === 'usage' ? splitProfileOffset : (splitMeter ? 2 : 1) * offset;
+    splitMeter === 'structural'
+      ? structuralOffsets.plan
+      : splitMeter === 'usage'
+        ? splitProfileOffset
+        : (splitMeter ? 2 : 1) * offset;
   let earliest = opensAt;
   for (const slot of slots) {
     if (
@@ -49,12 +57,25 @@ export function supervisorTicks(
         Math.floor((slot + offset + trialStartDelayMs) / dayMs)
     )
       throw Error('INVALID_SUPERVISOR_SLOT');
-    if (splitMeter)
-      ticks.push({ at: slot - firstOffset, phase: 'profile', slot });
-    if (splitMeter === 'usage') {
-      for (const phase of ['traffic', 'queue', 'd1', 'storage'] as const)
-        ticks.push({ at: slot - usageOffsets[phase], phase, slot });
-    } else ticks.push({ at: slot - offset, phase: 'meter', slot });
+    if (splitMeter === 'structural') {
+      for (const phase of [
+        'plan',
+        'cron',
+        'traffic',
+        'queue',
+        'd1',
+        'storage',
+      ] as const)
+        ticks.push({ at: slot - structuralOffsets[phase], phase, slot });
+      ticks.push({ at: slot - offset, phase: 'verify', slot });
+    } else {
+      if (splitMeter)
+        ticks.push({ at: slot - firstOffset, phase: 'profile', slot });
+      if (splitMeter === 'usage') {
+        for (const phase of ['traffic', 'queue', 'd1', 'storage'] as const)
+          ticks.push({ at: slot - usageOffsets[phase], phase, slot });
+      } else ticks.push({ at: slot - offset, phase: 'meter', slot });
+    }
     ticks.push(
       { at: slot, phase: 'claim', slot },
       { at: slot + offset, phase: 'settle', slot },
@@ -88,7 +109,7 @@ export function scheduleSeed(
   closeoutAt: number,
   expiresAt: number,
   crons: Readonly<Record<string, string>>,
-  splitMeter: boolean | 'usage' = false,
+  splitMeter: boolean | 'usage' | 'structural' = false,
 ) {
   const ticks = supervisorTicks(
     slots,
@@ -124,7 +145,7 @@ export async function installSchedule(
   closeoutAt: number,
   expiresAt: number,
   crons: Readonly<Record<string, string>>,
-  splitMeter: boolean | 'usage' = false,
+  splitMeter: boolean | 'usage' | 'structural' = false,
 ) {
   const { insert, count } = scheduleSeed(
     db,

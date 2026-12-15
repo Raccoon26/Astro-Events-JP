@@ -134,6 +134,9 @@ async function excludeClosedDiagnostics(
         .map((table) => prefix + table),
       prefix + 'r10c_supervisor_meter',
       ...(staged ? [prefix + 'r10c_supervisor_ticks'] : []),
+      ...(staged && diagnosticTables.includes(prefix + 'r10c_supervisor_usage')
+        ? [prefix + 'r10c_supervisor_usage']
+        : []),
     ]);
     const terminal = await db
       .prepare(`SELECT 1 FROM ${prefix}r10c_campaign_control
@@ -191,7 +194,7 @@ export async function initializeProtectedTrial(
   db: D1Database,
   manifest: CampaignManifest & {
     stagedCrons?: Readonly<Record<string, string>>;
-    splitMeter?: boolean | 'usage';
+    splitMeter?: boolean | 'usage' | 'structural';
   },
   archivedOpensAt?: number | readonly number[],
   closedDiagnostics: readonly number[] = [],
@@ -252,20 +255,30 @@ export async function initializeProtectedTrial(
       manifest.stagedCrons,
       manifest.splitMeter,
     );
-  await db.batch(
-    [
-      ...workersDevTrialSchemaFor(maxCampaignSlots),
-      trialStageSchema,
-      ...(manifest.priorPilotCollections || manifest.stagedCrons
-        ? [supervisorMeterSchema]
-        : []),
-      ...(manifest.splitMeter === 'usage' ? [usageReceiptSchema] : []),
-      `CREATE TABLE r10c_fixture_receipts (
+  await db.batch(protectedTrialSchema(manifest).map((sql) => db.prepare(sql)));
+}
+
+export function protectedTrialSchema(
+  manifest: CampaignManifest & {
+    stagedCrons?: Readonly<Record<string, string>>;
+    splitMeter?: boolean | 'usage' | 'structural';
+  },
+) {
+  return [
+    ...workersDevTrialSchemaFor(maxCampaignSlots),
+    trialStageSchema,
+    ...(manifest.priorPilotCollections || manifest.stagedCrons
+      ? [supervisorMeterSchema]
+      : []),
+    ...(manifest.splitMeter === 'usage' || manifest.splitMeter === 'structural'
+      ? [usageReceiptSchema]
+      : []),
+    `CREATE TABLE r10c_fixture_receipts (
         slot INTEGER NOT NULL REFERENCES r10c_campaign_slots(at),
         phase INTEGER NOT NULL CHECK(phase IN(1,3)), PRIMARY KEY(slot,phase)
       )`,
-      'INSERT INTO r10br2_control VALUES(1,1)',
-      `CREATE TRIGGER r10c_arm_stage_${manifest.opensAt} AFTER INSERT ON r10br2_slots
+    'INSERT INTO r10br2_control VALUES(1,1)',
+    `CREATE TRIGGER r10c_arm_stage_${manifest.opensAt} AFTER INSERT ON r10br2_slots
        BEGIN
          SELECT CASE WHEN NOT EXISTS (
            SELECT 1 FROM r10c_campaign_control c JOIN r10c_campaign_slots s ON s.at=NEW.scheduled_at
@@ -278,11 +291,10 @@ export async function initializeProtectedTrial(
          SELECT NEW.scheduled_at,NEW.started_at,NEW.scheduled_at,MIN(NEW.started_at+${trialCollectionMs},expires_at)
          FROM r10c_campaign_control WHERE id=1;
        END`,
-      `CREATE TRIGGER r10c_stop_stages_${manifest.opensAt} AFTER UPDATE ON r10c_campaign_control
+    `CREATE TRIGGER r10c_stop_stages_${manifest.opensAt} AFTER UPDATE ON r10c_campaign_control
       WHEN NEW.stopped=1 OR NEW.stopped_at IS NOT NULL
       BEGIN UPDATE r10br2_control SET stopped=1 WHERE id=1; END`,
-    ].map((sql) => db.prepare(sql)),
-  );
+  ];
 }
 
 // Post-transition guard for the processor's atomic write and delivery batch.
