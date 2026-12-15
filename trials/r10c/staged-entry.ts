@@ -73,10 +73,22 @@ export default {
       },
       ...(scope.structural === 1
         ? {
-            readStructural: async (phase) => {
+            readStructural: async (phase, slot) => {
               const meter = await import('./account-meter');
               if (phase === 'plan') return meter.readTrialPlan(scope, env);
-              if (phase === 'cron') return meter.readTrialCron(scope, env);
+              if (phase === 'roster' || phase === 'roster-check')
+                return meter.readTrialRoster(scope, env);
+              if (phase === 'cron-a' || phase === 'cron-b') {
+                const { loadStructuralRoster } = await import(
+                  './usage-receipts'
+                );
+                const roster = await loadStructuralRoster(
+                  env.TRIAL_DB,
+                  scope.generation,
+                  slot,
+                );
+                return meter.readTrialCronShard(scope, env, roster, phase);
+              }
               return meter.readTrialUsagePart(
                 phase,
                 scope,

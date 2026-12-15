@@ -25,7 +25,7 @@ type Input = {
     AccountReading | Omit<AccountReading, 'plan' | 'cron'>
   >;
   readUsage?: UsageReader;
-  readStructural?: (phase: StructuralPhase) => ReturnType<StructuralReader>;
+  readStructural?: StructuralReader;
   readProfile?(): Promise<AccountProfile>;
   shutdown(): Promise<'prepared' | 'verified' | 'unverified' | 'ineligible'>;
   closeoutProbe?: boolean;
@@ -417,9 +417,7 @@ export async function superviseStagedTick(
     input.meterProbe &&
     (control.stopped_at !== null ||
       (input.readStructural
-        ? !['plan', 'cron', 'traffic', 'queue', 'storage', 'd1'].includes(
-            tick.phase,
-          )
+        ? !Object.hasOwn(structuralOffsets, tick.phase)
         : input.readUsage
           ? tick.phase !== 'd1' && tick.phase !== 'storage'
           : tick.phase !== 'profile' && tick.phase !== 'meter'))
@@ -435,10 +433,7 @@ export async function superviseStagedTick(
     return 'stopped';
   }
   try {
-    if (
-      input.readStructural &&
-      (usagePhase || tick.phase === 'plan' || tick.phase === 'cron')
-    ) {
+    if (input.readStructural && Object.hasOwn(structuralOffsets, tick.phase)) {
       const phase = tick.phase as StructuralPhase;
       const { writeUsageReceipt, usageTables, usageProbeTables } = await import(
         './usage-receipts'
@@ -446,7 +441,7 @@ export async function superviseStagedTick(
       return (await writeUsageReceipt(
         input.db,
         input.meterProbe ? usageProbeTables : usageTables,
-        input.readStructural,
+        (part) => input.readStructural!(part, tick.slot),
         phase,
         generation,
         tick.slot,

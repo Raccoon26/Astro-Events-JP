@@ -10,8 +10,11 @@ export const usageOffsets = {
 } as const;
 export const splitProfileOffset = 5 * controlTickMs;
 export const structuralOffsets = {
-  plan: 7 * controlTickMs,
-  cron: 6 * controlTickMs,
+  roster: 10 * controlTickMs,
+  'cron-a': 9 * controlTickMs,
+  'cron-b': 8 * controlTickMs,
+  'roster-check': 7 * controlTickMs,
+  plan: 6 * controlTickMs,
   traffic: 5 * controlTickMs,
   queue: 4 * controlTickMs,
   d1: 3 * controlTickMs,

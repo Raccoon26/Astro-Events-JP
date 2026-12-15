@@ -17,7 +17,10 @@ type Tick = Readonly<{
     | 'meter'
     | keyof typeof usageOffsets
     | 'plan'
-    | 'cron'
+    | 'cron-a'
+    | 'cron-b'
+    | 'roster'
+    | 'roster-check'
     | 'verify'
     | 'claim'
     | 'settle'
@@ -43,7 +46,7 @@ export function supervisorTicks(
   const ticks: Tick[] = [];
   const firstOffset =
     splitMeter === 'structural'
-      ? structuralOffsets.plan
+      ? structuralOffsets.roster
       : splitMeter === 'usage'
         ? splitProfileOffset
         : (splitMeter ? 2 : 1) * offset;
@@ -59,8 +62,11 @@ export function supervisorTicks(
       throw Error('INVALID_SUPERVISOR_SLOT');
     if (splitMeter === 'structural') {
       for (const phase of [
+        'roster',
+        'cron-a',
+        'cron-b',
+        'roster-check',
         'plan',
-        'cron',
         'traffic',
         'queue',
         'd1',

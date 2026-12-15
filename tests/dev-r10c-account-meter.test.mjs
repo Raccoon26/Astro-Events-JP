@@ -2,7 +2,9 @@ import { expect, it, vi } from 'vitest';
 import {
   conservativeD1,
   readTrialAccount,
+  readTrialCronShard,
   readTrialProfile,
+  readTrialRoster,
   readTrialUsage,
   readTrialUsagePart,
 } from '../trials/r10c/account-meter';
@@ -185,6 +187,37 @@ it('includes other projects in the account total using only schedule reads', asy
   expect(remote).toHaveLength(1);
   expect(remote[0][0]).toMatch(/\/scripts\/other-project\/schedules$/);
   expect(remote[0][1].method).toBeUndefined();
+});
+
+it('covers a canonical roster with two disjoint bounded schedule reads', async () => {
+  const { fetcher, env } = services({ foreignWorker: true });
+  const roster = (await readTrialRoster(scope, env, () => now, fetcher)).roster;
+  expect(roster).toEqual(['astro-r10br2-trial', 'other-project']);
+  fetcher.mockClear();
+  for (const [shard, name] of [
+    ['cron-a', roster[0]],
+    ['cron-b', roster[1]],
+  ]) {
+    expect(
+      await readTrialCronShard(scope, env, roster, shard, () => now, fetcher),
+    ).toEqual({ measuredAt: now, cron: 1, rosterKey: roster.join(',') });
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    expect(fetcher.mock.calls[0][0]).toMatch(
+      new RegExp(`/scripts/${name}/schedules$`),
+    );
+    fetcher.mockClear();
+  }
+  await expect(
+    readTrialCronShard(
+      scope,
+      env,
+      [...roster].reverse(),
+      'cron-a',
+      () => now,
+      fetcher,
+    ),
+  ).rejects.toThrow('worker-list');
+  expect(fetcher).not.toHaveBeenCalled();
 });
 
 it.each([

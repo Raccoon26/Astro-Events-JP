@@ -18,11 +18,11 @@ let db;
 
 function planAt(at, priorPilotCollections, splitMeter) {
   const structural = splitMeter === 'structural';
-  const slots = (structural ? [21, 48, 75] : [15, 36, 57]).map((offset) => ({
+  const slots = (structural ? [30, 66, 102] : [15, 36, 57]).map((offset) => ({
     at: at + offset * minute,
     variant: 'r10c',
   }));
-  const closeoutAt = at + (structural ? 81 : 63) * minute;
+  const closeoutAt = at + (structural ? 108 : 63) * minute;
   const expiresAt = closeoutAt + 3 * minute;
   const manifest = {
     opensAt: at,
@@ -318,16 +318,19 @@ it('installs structural ticks once while retaining prior receipts and the fixed-
     await db
       .prepare('SELECT count(*) FROM r10c_supervisor_ticks')
       .first('count(*)'),
-  ).toBe(31);
+  ).toBe(40);
   expect(
     (
       await db
-        .prepare('SELECT phase FROM r10c_supervisor_ticks ORDER BY at LIMIT 8')
+        .prepare('SELECT phase FROM r10c_supervisor_ticks ORDER BY at LIMIT 11')
         .all()
     ).results.map((x) => x.phase),
   ).toEqual([
+    'roster',
+    'cron-a',
+    'cron-b',
+    'roster-check',
     'plan',
-    'cron',
     'traffic',
     'queue',
     'd1',

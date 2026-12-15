@@ -27,10 +27,10 @@ export const stagedSlotReservation = {
 } as const satisfies Record<Metric, number>;
 export const structuralSlotReservation = {
   ...stagedSlotReservation,
-  requests: 17,
-  reads: 315,
-  writes: 100,
-  telemetryBytes: 210_000,
+  requests: 20,
+  reads: 360,
+  writes: 124,
+  telemetryBytes: 255_000,
 } as const;
 export type VerifiedPermit = {
   generation: number;
@@ -91,7 +91,7 @@ export const supervisorMeterSchema = `CREATE TABLE r10c_supervisor_meter(
 
 export const usageReceiptSchema = `CREATE TABLE r10c_supervisor_usage(
   slot INTEGER NOT NULL REFERENCES r10c_campaign_slots(at),
-  phase TEXT NOT NULL CHECK(phase IN('plan','cron','traffic','queue','storage','d1')),
+  phase TEXT NOT NULL CHECK(phase IN('roster','cron-a','cron-b','roster-check','plan','traffic','queue','storage','d1')),
   generation INTEGER NOT NULL, account TEXT NOT NULL, started_at INTEGER NOT NULL,
   recorded_at INTEGER, payload TEXT, PRIMARY KEY(slot,phase)
 )`;

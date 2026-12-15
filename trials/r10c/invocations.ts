@@ -126,7 +126,7 @@ export async function verifyControlInvocations(
 ) {
   if (
     ticks.length < 1 ||
-    ticks.length > 6 ||
+    ticks.length > 9 ||
     ticks.some(
       ([scheduledAt, recordedAt], index) =>
         !metric(scheduledAt) ||

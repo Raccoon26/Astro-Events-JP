@@ -578,11 +578,12 @@ async function staged({
   split = false,
   meterProbe = false,
   duringControlQuery,
+  rosterChanged = false,
 } = {}) {
   const h = await harness();
   const stagedSlots = (
     split === 'structural'
-      ? [21, 48, 75]
+      ? [30, 66, 102]
       : split === 'usage'
         ? [15, 36, 57]
         : split
@@ -591,7 +592,7 @@ async function staged({
   ).map((minute) => start + minute * 60_000);
   const closeout =
     start +
-    (split === 'structural' ? 81 : split === 'usage' ? 63 : split ? 42 : 39) *
+    (split === 'structural' ? 108 : split === 'usage' ? 63 : split ? 42 : 39) *
       60_000;
   const expires = closeout + 180_000;
   for (const [i, at] of [...stagedSlots.entries()].reverse()) {
@@ -665,7 +666,16 @@ async function staged({
   }));
   const readStructural = vi.fn(async (phase) => {
     if (phase === 'plan') return { measuredAt: time, plan: 'free' };
-    if (phase === 'cron') return { measuredAt: time, cron: 2 };
+    if (phase === 'roster' || phase === 'roster-check')
+      return {
+        measuredAt: time,
+        roster:
+          phase === 'roster-check' && rosterChanged
+            ? ['alpha', 'gamma']
+            : ['alpha', 'beta'],
+      };
+    if (phase === 'cron-a' || phase === 'cron-b')
+      return { measuredAt: time, cron: 1, rosterKey: 'alpha,beta' };
     const row = await readUsage(phase);
     return phase === 'storage' ? { ...row, oldestAt: time - 600_000 } : row;
   });
@@ -673,9 +683,9 @@ async function staged({
   const query = vi.fn(async ({ query, params }) => {
     const scheduled = Date.parse(params.start);
     await duringControlQuery?.(query, scheduled);
-    if (query.includes('LIMIT 6') || query.includes('LIMIT 7')) {
-      const offsets = query.includes('LIMIT 7')
-        ? [0, 3, 6, 9, 12, 15]
+    if (query.includes('LIMIT 6') || query.includes('LIMIT 10')) {
+      const offsets = query.includes('LIMIT 10')
+        ? [0, 3, 6, 9, 12, 15, 18, 21, 24]
         : [0, 3, 6, 9, 12];
       const data = offsets.map((min) => {
         const at = scheduled + min * 60_000;
@@ -740,15 +750,18 @@ async function staged({
 it.each([
   'complete',
   'missing-cron',
+  'roster-changed',
   'high-verifier-cpu',
   'permit-changed',
   'stop-during-check',
 ])(
   'fences the structural claim across the independent verifier and reservation (%s)',
   async (mode) => {
-    const verification = start + 18 * 60_000;
+    const verification = start + 27 * 60_000;
+    const missing = mode === 'missing-cron' || mode === 'roster-changed';
     const s = await staged({
       split: 'structural',
+      rosterChanged: mode === 'roster-changed',
       invalidControlAt: mode === 'high-verifier-cpu' ? verification : null,
       duringControlQuery: async (query, scheduled) => {
         if (scheduled !== verification || !query.includes('LIMIT 2')) return;
@@ -763,13 +776,11 @@ it.each([
             .run();
       },
     });
-    for (const min of [0, 3, 6, 9, 12, 15]) {
+    for (const min of [0, 3, 6, 9, 12, 15, 18, 21, 24]) {
       if (mode === 'missing-cron' && min === 3) continue;
       expect(await s.run(start + min * 60_000)).toBe('metered');
     }
-    expect(await s.run(verification)).toBe(
-      mode === 'missing-cron' ? 'stopped' : 'verified',
-    );
+    expect(await s.run(verification)).toBe(missing ? 'stopped' : 'verified');
     expect(s.h.pending).toHaveLength(0);
     const [slot] = s.stagedSlots;
     if (mode === 'complete') {
@@ -777,7 +788,7 @@ it.each([
         'claimed',
         'ignored',
       ]);
-    } else if (mode !== 'missing-cron') await s.run(slot);
+    } else if (!missing) await s.run(slot);
     expect(s.h.pending).toHaveLength(mode === 'complete' ? 1 : 0);
     const claimed = await db
       .prepare('SELECT claimed_at FROM r10c_campaign_slots WHERE at=?')

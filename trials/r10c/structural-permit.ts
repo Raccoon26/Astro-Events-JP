@@ -44,7 +44,7 @@ export async function verifyStructuralPermit({
       .bind(generation, now, slot, account),
     db
       .prepare(`SELECT phase,started_at,recorded_at,payload FROM r10c_supervisor_usage
-      WHERE slot=?1 AND generation=?2 AND account=?3 AND recorded_at IS NOT NULL LIMIT 7`)
+      WHERE slot=?1 AND generation=?2 AND account=?3 AND recorded_at IS NOT NULL LIMIT 10`)
       .bind(slot, generation, account),
   ]);
   const previous = started?.results[0] as

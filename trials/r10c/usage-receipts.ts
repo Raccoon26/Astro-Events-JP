@@ -1,6 +1,7 @@
 import planEvidence from '../../data/cloudflare-plan-evidence.json';
 import type { AccountProfile, UsageParts } from './account-meter';
 import type { AccountReading } from './campaign';
+import { isWorkerRoster } from './cron-roster';
 import {
   splitProfileOffset,
   structuralOffsets,
@@ -13,13 +14,17 @@ export type UsageReader = <K extends UsagePhase>(
   phase: K,
 ) => Promise<UsageParts[K]>;
 type StructuralParts = UsageParts & {
+  roster: { measuredAt: number; roster: string[] };
+  'roster-check': { measuredAt: number; roster: string[] };
   plan: Pick<AccountProfile, 'plan' | 'measuredAt'>;
-  cron: Pick<AccountProfile, 'cron' | 'measuredAt'>;
+  'cron-a': Pick<AccountProfile, 'cron' | 'measuredAt'> & { rosterKey: string };
+  'cron-b': Pick<AccountProfile, 'cron' | 'measuredAt'> & { rosterKey: string };
 };
 export type StructuralPhase = keyof StructuralParts;
-export type StructuralReader = <K extends StructuralPhase>(
-  phase: K,
-) => Promise<StructuralParts[K]>;
+export type StructuralReader = (
+  phase: StructuralPhase,
+  slot: number,
+) => Promise<StructuralParts[StructuralPhase]>;
 
 export const usageTables = {
   control: 'r10c_campaign_control',
@@ -67,9 +72,7 @@ export async function writeUsageReceipt<K extends StructuralPhase>(
   slot: number,
   at: number,
   clock: () => number,
-  expectedOffset = phase === 'plan' || phase === 'cron'
-    ? structuralOffsets[phase]
-    : usageOffsets[phase as UsagePhase],
+  expectedOffset: number = usageOffsets[phase as UsagePhase],
 ) {
   const start = clock();
   if (
@@ -108,6 +111,31 @@ export async function writeUsageReceipt<K extends StructuralPhase>(
   return result.meta.changes === 1;
 }
 
+export async function loadStructuralRoster(
+  db: D1Database,
+  generation: number,
+  slot: number,
+) {
+  const row = await db
+    .prepare(`SELECT started_at,recorded_at,payload FROM r10c_supervisor_usage
+    WHERE slot=? AND phase='roster' AND generation=? AND account=? AND recorded_at IS NOT NULL`)
+    .bind(slot, generation, planEvidence.accountId)
+    .first<{ started_at: number; recorded_at: number; payload: string }>();
+  if (!row) throw Error('ROSTER_RECEIPT_MISSING');
+  const reading = JSON.parse(row.payload) as StructuralParts['roster'];
+  if (
+    !validReading(
+      reading,
+      slot - structuralOffsets.roster,
+      row.started_at,
+      row.recorded_at,
+    ) ||
+    !isWorkerRoster(reading.roster)
+  )
+    throw Error('ROSTER_RECEIPT_INVALID');
+  return reading.roster;
+}
+
 export function combineStructuralEvidence(
   rows: readonly {
     phase: StructuralPhase;
@@ -118,7 +146,7 @@ export function combineStructuralEvidence(
   slot: number,
 ) {
   const entries = new Map(rows.map((row) => [row.phase, row]));
-  if (rows.length !== 6 || entries.size !== 6)
+  if (rows.length !== 9 || entries.size !== 9)
     throw Error('STRUCTURAL_EVIDENCE_MISSING');
   const ticks: [number, number][] = [];
   function part<K extends StructuralPhase>(phase: K): StructuralParts[K] {
@@ -132,8 +160,23 @@ export function combineStructuralEvidence(
     ticks.push([at, row.started_at]);
     return reading;
   }
+  const { roster } = part('roster');
+  const first = part('cron-a');
+  const second = part('cron-b');
+  const { roster: checkedRoster } = part('roster-check');
+  const rosterKey = isWorkerRoster(roster) ? roster.join(',') : null;
+  if (
+    !rosterKey ||
+    !isWorkerRoster(checkedRoster) ||
+    checkedRoster.join(',') !== rosterKey ||
+    first.rosterKey !== rosterKey ||
+    second.rosterKey !== rosterKey ||
+    !count(first.cron) ||
+    !count(second.cron)
+  )
+    throw Error('WORKER_ROSTER_CHANGED');
+  const cron = first.cron + second.cron;
   const { plan } = part('plan');
-  const { cron } = part('cron');
   const { requests, telemetryBytes } = part('traffic');
   const { queueOps, queueBacklog } = part('queue');
   const { reads, writes, measuredAt } = part('d1');

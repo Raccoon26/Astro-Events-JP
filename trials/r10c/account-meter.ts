@@ -1,13 +1,12 @@
 import planEvidence from '../../data/cloudflare-plan-evidence.json';
 import type { AccountReading } from './campaign';
+import { isWorkerRoster, maxMeteredWorkers } from './cron-roster';
 
 const root = `https://api.cloudflare.com/client/v4/accounts/${planEvidence.accountId}`;
 const queryWindow = ' WHERE timestamp >= $start AND timestamp < $end';
 const storageLookback = 900_000;
 const trialStorageLimit = 32_000_000;
 const projectStopBytes = 320_000_000;
-// Reserve subrequests for the inventory, both plan reads and runtime overhead.
-const maxMeteredWorkers = 40;
 // The profile can have two other REST reads in flight on Workers Free.
 const scheduleReadConcurrency = 4;
 const utcDay = (at: number) => new Date(at).toISOString().slice(0, 10);
@@ -64,7 +63,7 @@ async function one<T extends Record<string, unknown>>(
   return row;
 }
 
-async function countCrons(token: string, fetcher: typeof fetch) {
+async function workerRoster(token: string, fetcher: typeof fetch) {
   const workers = await get<{ id?: unknown }[]>(
     '/workers/scripts?per_page=100',
     token,
@@ -76,16 +75,16 @@ async function countCrons(token: string, fetcher: typeof fetch) {
       workers.length <= maxMeteredWorkers,
     'worker-list',
   );
-  const ids = new Set<string>();
-  for (const worker of workers) {
-    const id = worker?.id;
-    requireValue(
-      typeof id === 'string' && /^[a-z0-9_-]{1,64}$/i.test(id) && !ids.has(id),
-      'worker-list',
-    );
-    ids.add(id);
-  }
-  const names = [...ids];
+  const names = workers.map((worker) => worker?.id).sort();
+  requireValue(isWorkerRoster(names), 'worker-list');
+  return names;
+}
+
+async function countCrons(
+  names: string[],
+  token: string,
+  fetcher: typeof fetch,
+) {
   let total = 0;
   for (let i = 0; i < names.length; i += scheduleReadConcurrency) {
     const counts = await Promise.all(
@@ -210,9 +209,42 @@ export async function readTrialCron(
 ) {
   verifyScope(scope);
   const measuredAt = clock();
-  const cron = await countCrons(env.R10C_READ, fetcher);
+  const names = await workerRoster(env.R10C_READ, fetcher);
+  const cron = await countCrons(names, env.R10C_READ, fetcher);
   assertFreshProfile(measuredAt, clock());
   return { measuredAt, cron };
+}
+
+export async function readTrialCronShard(
+  scope: Scope,
+  env: MeterEnv,
+  roster: string[],
+  shard: 'cron-a' | 'cron-b',
+  clock = Date.now,
+  fetcher = fetch,
+) {
+  verifyScope(scope);
+  requireValue(isWorkerRoster(roster), 'worker-list');
+  const measuredAt = clock();
+  const split = Math.ceil(roster.length / 2);
+  const names =
+    shard === 'cron-a' ? roster.slice(0, split) : roster.slice(split);
+  const cron = await countCrons(names, env.R10C_READ, fetcher);
+  assertFreshProfile(measuredAt, clock());
+  return { measuredAt, cron, rosterKey: roster.join(',') };
+}
+
+export async function readTrialRoster(
+  scope: Scope,
+  env: MeterEnv,
+  clock = Date.now,
+  fetcher = fetch,
+) {
+  verifyScope(scope);
+  const measuredAt = clock();
+  const roster = await workerRoster(env.R10C_READ, fetcher);
+  assertFreshProfile(measuredAt, clock());
+  return { measuredAt, roster };
 }
 
 function assertFreshProfile(measuredAt: number, now: number) {

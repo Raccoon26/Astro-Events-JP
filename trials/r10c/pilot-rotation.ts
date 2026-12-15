@@ -210,15 +210,15 @@ async function rotateClosedPilot(
          WHERE r.generation=(SELECT MAX(generation) FROM ${retired}) AND r.successor=?2 AND p.opens_at=?2)`;
 
   const tables = Object.entries(activeTables);
-  // Three slots, at most 31 ticks, 18 usage receipts or 6 fixture receipts.
+  // Three slots, at most 40 ticks, 27 usage receipts or 6 fixture receipts.
   // Use a bounded count before copying a generation.
   const tableBounds = tables
     .map(([name]) => {
       const cap =
         name === ticks
-          ? 31
+          ? 40
           : name === 'r10c_supervisor_usage'
-            ? 18
+            ? 27
             : name === 'r10c_fixture_receipts'
               ? 6
               : name.endsWith('_control')
@@ -261,7 +261,7 @@ async function rotateClosedPilot(
   const bootstrap = legacy ? await bootstrapPilotHistory(db, opensAt) : null;
   // A post-upgrade schedule is sealed atomically with its receipt layout.
   // Inspect only the first eight ticks of an already rotated generation.
-  const layoutPhase = plan.structural ? 'plan' : 'storage';
+  const layoutPhase = plan.structural ? 'roster' : 'storage';
   const usageLayout = await db
     .prepare(
       legacy
