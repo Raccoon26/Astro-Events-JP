@@ -169,8 +169,14 @@ it('archives exact prior payloads and rotates later batches with fixed tables an
   ).rejects.toThrow('sealed schedule');
 
   const second = planAt(start + 180 * minute, 6, 'usage');
-  // Model an already deployed receipt table whose phase check predates storage.
+  // Model the bounded original schedule and receipt schema from before storage splitting.
   await db.batch([
+    db.prepare(`DROP TRIGGER r10c_schedule_${start}_UPDATE`),
+    db.prepare(
+      "UPDATE r10c_supervisor_ticks SET phase='meter' WHERE phase='storage'",
+    ),
+    db.prepare(`CREATE TRIGGER r10c_schedule_${start}_UPDATE BEFORE UPDATE ON r10c_supervisor_ticks
+      BEGIN SELECT RAISE(ABORT,'sealed schedule'); END`),
     db.prepare('DROP TABLE r10c_supervisor_usage'),
     db.prepare(`CREATE TABLE r10c_supervisor_usage (
       slot INTEGER NOT NULL REFERENCES r10c_campaign_slots(at),

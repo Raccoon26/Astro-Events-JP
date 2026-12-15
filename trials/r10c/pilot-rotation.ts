@@ -258,13 +258,18 @@ async function rotateClosedPilot(
     );
 
   const bootstrap = legacy ? await bootstrapPilotHistory(db, opensAt) : null;
+  // A post-upgrade schedule is sealed atomically with its receipt layout.
+  // Inspect only the first five ticks of an already rotated generation.
   const usageLayout = await db
     .prepare(
-      "SELECT sql FROM sqlite_schema WHERE type='table' AND name='r10c_supervisor_usage'",
+      legacy
+        ? `SELECT instr(sql,"'storage'")=0 AS upgrade FROM sqlite_schema
+       WHERE type='table' AND name='r10c_supervisor_usage'`
+        : `SELECT NOT EXISTS(SELECT 1 FROM (SELECT phase FROM ${ticks} ORDER BY at LIMIT 5)
+       WHERE phase='storage') AS upgrade`,
     )
-    .all<{ sql: string }>();
-  const needsStoragePhase =
-    usageLayout.results[0] && !usageLayout.results[0].sql.includes("'storage'");
+    .all<{ upgrade: number }>();
+  const needsStoragePhase = usageLayout.results[0]?.upgrade === 1;
   // The previous schema rejects the new phase. Preserve the old rows in the
   // same batch before replacing the empty receipt table, once per trial DB.
   const usageUpgrade = needsStoragePhase
