@@ -31,6 +31,20 @@ const scopedCloudflareFixtures = {
   ],
 };
 
+// DEV-R10C personal-operation policy approved on 2026-12-16. Historical P99
+// is telemetry. These fixtures retain malformed usage, wall time, subrequests
+// and budget assertions. Exact per-invocation CPU checks remain in DEV-R10C.
+const personalOperationFixtures = {
+  'tests/operations-integration.test.mjs': [
+    '399d1cf865ea0d399d1e204b86cece8d9b76ae9b549ff3f5fb4885f0dd65a725',
+    'b74015c76cd56198fbbca53f2d2be80f8887ff22d0dd7d3179967576027d2c4a',
+  ],
+  'tests/operations-policy.test.ts': [
+    'a3e04544ae151060da803c09fae336c67c7c5ccbdcc8515266ffcfb238558353',
+    '4a22c8c9472874d5d221979ee7bcbed7595a39ff88f9745706f2bc899aa5561d',
+  ],
+};
+
 export function regressionFileMatches(path, expected) {
   const actual = createHash('sha256')
     .update(readFileSync(path, 'utf8').replace(/\r\n/g, '\n'))
@@ -39,6 +53,8 @@ export function regressionFileMatches(path, expected) {
     actual === expected ||
     (scopedCloudflareFixtures[path]?.[0] === expected &&
       scopedCloudflareFixtures[path]?.[1] === actual) ||
+    (personalOperationFixtures[path]?.[0] === expected &&
+      personalOperationFixtures[path]?.[1] === actual) ||
     // R08 uses the verified checkout drive instead of an E-only temporary
     // directory. All six safety tests and their assertions are unchanged.
     (path === 'tests/local-safety.test.mjs' &&

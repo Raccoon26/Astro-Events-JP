@@ -251,7 +251,12 @@ describe('isolated scheduled acquisition and intake', () => {
     ).toMatchObject({ code: 'missed-slot' });
     expect(await qty(db, 'r02_attempts')).toBe(0);
     expect(
-      await worker.tick(event, initial + period, metrics(), signal()),
+      await worker.tick(
+        event,
+        initial + period,
+        metrics({ cpuP99Ms: 8 }),
+        signal(),
+      ),
     ).toMatchObject({ state: 'captured' });
   });
   it('keeps a recovered lane slot bound to its original source and approval', async () => {

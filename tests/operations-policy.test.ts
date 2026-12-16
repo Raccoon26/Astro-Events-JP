@@ -41,6 +41,7 @@ describe('DEV-09 schedule and Free admission', () => {
   it.each([
     null,
     { ...sample, telemetry: null },
+    { ...sample, cpuP99Ms: NaN },
     { ...sample, reads: NaN },
     { ...sample, checkedAt: '2026-12-01T14:44:59Z' },
     { ...sample, checkedAt: '2026-12-01T15:00:01Z' },
