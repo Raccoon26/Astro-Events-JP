@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
+import { assertCloudflareAccount } from './cloudflare-account.mjs';
 export const ENVIRONMENTS = ['staging', 'production'];
 export const ORIGINAL_MIGRATION_SHA256 =
   '0394154cccc3b55d93cee6ddc649ac7d98e257b6f81874ccac19b6e33a389e21';
@@ -12,6 +13,13 @@ export function validateEnvironment(target) {
   return target;
 }
 export function validateBindings(config, resources, remote = false) {
+  if (remote) {
+    assertCloudflareAccount(config.account_id);
+    assertCloudflareAccount(resources.accountId);
+    for (const env of Object.values(config.env ?? {})) {
+      if (env.account_id !== undefined) assertCloudflareAccount(env.account_id);
+    }
+  }
   const ids = [];
   for (const target of ENVIRONMENTS) {
     const env = config.env?.[target];
@@ -136,6 +144,7 @@ export function checkFreeAccount(
   desiredCrons = 2,
 ) {
   validateEnvironment(target);
+  assertCloudflareAccount(snapshot?.accountId);
   if (
     !/^[a-f0-9]{32}$/.test(snapshot?.accountId ?? '') ||
     snapshot.plan !== 'free' ||

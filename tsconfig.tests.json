@@ -4,5 +4,5 @@
     "types": ["node", "@cloudflare/workers-types"],
     "skipLibCheck": true
   },
-  "include": ["src/**/*.ts", "tests/**/*.ts"]
+  "include": ["src/**/*.ts", "tests/**/*.ts", "trials/r10c/**/*.ts"]
 }

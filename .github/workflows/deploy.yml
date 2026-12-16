@@ -75,6 +75,7 @@ jobs:
       - name: Guarded deployment without migrations or collection
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: "1514f5aa90cda572796a699965567bee"
         run: node scripts/cloudflare-ci.mjs "$DEPLOY_TARGET" "$DEPLOY_MODE"
       - name: Preserve sanitized CPU diagnostic evidence
         if: ${{ always() && (inputs.mode == 'profile-cpu-matrix' || inputs.mode == 'profile-cpu-optimized') && inputs.environment == 'staging' }}
