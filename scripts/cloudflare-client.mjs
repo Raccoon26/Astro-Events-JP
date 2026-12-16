@@ -65,7 +65,7 @@ export function cloudflareClient(token, accountId, fetcher = fetch) {
     // No arbitrary URL or account mutation endpoints. Billing/subscription writes are impossible here.
     if (
       !latestOnly &&
-      !/^\/(?:subscriptions|d1\/database(?:\/[\da-f-]+(?:\/query)?)?|workers\/(?:subdomain|account-settings)|workers\/scripts(?:\/[a-z0-9-]+(?:\/settings|\/schedules|\/deployments)?)?)$/.test(
+      !/^\/(?:subscriptions|d1\/database(?:\/[\da-f-]+(?:\/query|\/time_travel\/bookmark)?)?|workers\/(?:subdomain|account-settings)|workers\/scripts(?:\/[a-z0-9-]+(?:\/settings|\/schedules|\/deployments)?)?)$/.test(
         suffix,
       )
     )

@@ -7,9 +7,9 @@ import { trialRobots, trialRssPath } from './trial-endpoint';
 export const trialHostname = 'astro-r10br2-fixture.33raccoon33.workers.dev';
 const origin = 'https://' + trialHostname;
 const feedUrl = origin + trialRssPath;
-const dnsQuery = 'https://cloudflare-dns.com/dns-query?name=' + trialHostname;
-const dnsUrls = { 1: dnsQuery + '&type=1', 28: dnsQuery + '&type=28' };
-const dnsOwner = trialHostname + '.';
+const nasaHostname = 'www.nasa.gov';
+const nasaOrigin = 'https://' + nasaHostname;
+const nasaFeed = nasaOrigin + '/news-release/feed/';
 const maxBytes = 256 * 1024;
 const dnsJsonType =
   /^application\/dns-json(?:\s*;\s*charset\s*=\s*(?:"utf-?8"|utf-?8))?\s*$/;
@@ -92,12 +92,12 @@ async function boundedBytes(
   return bytes;
 }
 
-function dnsAddresses(payload: unknown, type: 1 | 28): string[] {
+function dnsAddresses(payload: unknown, type: 1 | 28, host: string): string[] {
   const same = (record: unknown) =>
     record !== null &&
     typeof record === 'object' &&
     'name' in record &&
-    (record.name === trialHostname || record.name === dnsOwner) &&
+    (record.name === host || record.name === host + '.') &&
     'type' in record &&
     record.type === type;
   if (
@@ -132,6 +132,12 @@ function dnsAddresses(payload: unknown, type: 1 | 28): string[] {
 export function trialDnsResolver(
   fetcher: typeof fetch = (input, init) => globalThis.fetch(input, init),
 ) {
+  return boundedDnsResolver(trialHostname, fetcher);
+}
+
+function boundedDnsResolver(host: string, fetcher: typeof fetch) {
+  const dnsQuery = 'https://cloudflare-dns.com/dns-query?name=' + host;
+  const dnsUrls = { 1: dnsQuery + '&type=1', 28: dnsQuery + '&type=28' };
   return async (signal: AbortSignal): Promise<Rrsets> => {
     // DoH JSON is UTF-8. Reuse one synchronous decoder for both records.
     const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: false });
@@ -156,7 +162,7 @@ export function trialDnsResolver(
         throw new CollectionError('dns-protection-unavailable');
       }
       const bytes = await boundedBytes(response, signal, 8192);
-      return dnsAddresses(JSON.parse(decoder.decode(bytes)), type);
+      return dnsAddresses(JSON.parse(decoder.decode(bytes)), type, host);
     };
     try {
       const [a, aaaa] = await Promise.all([resolve(1), resolve(28)]);
@@ -183,6 +189,23 @@ export async function acquireTrialResponse(
     recordDns(snapshot: string, v4: number, v6: number): void;
   },
 ) {
+  return acquireResponse(origin + path, path === '/robots.txt', {
+    io,
+    signal,
+    check,
+    reserveRequest,
+    recordDns,
+  });
+}
+
+type Acquisition = Parameters<typeof acquireTrialResponse>[1];
+
+async function acquireResponse(
+  url: string,
+  robots: boolean,
+  { io, signal, check, reserveRequest, recordDns }: Acquisition,
+  recheckDns = false,
+) {
   const requestSignal = AbortSignal.any([signal, AbortSignal.timeout(5000)]);
   await check();
   requestSignal.throwIfAborted();
@@ -193,7 +216,6 @@ export async function acquireTrialResponse(
   // The caller rechecks the current approval while reserving this HTTPS request.
   if (!(await reserveRequest())) throw new CollectionError('budget-exhausted');
   requestSignal.throwIfAborted();
-  const url = origin + path;
   const request = new Request(url, {
     method: 'GET',
     redirect: 'manual',
@@ -202,7 +224,7 @@ export async function acquireTrialResponse(
     headers: {
       'User-Agent': USER_AGENT,
       'Accept-Encoding': 'identity',
-      Accept: path === '/robots.txt' ? 'text/plain' : 'application/rss+xml',
+      Accept: robots ? 'text/plain' : 'application/rss+xml',
     },
   });
   let response: Response;
@@ -226,9 +248,81 @@ export async function acquireTrialResponse(
     if (response.status !== 200) throw Error('http-' + response.status);
     const type = response.headers.get('Content-Type') ?? '';
     const bytes = await boundedBytes(response, requestSignal);
+    if (
+      recheckDns &&
+      approvedRrsets(await io.resolve(requestSignal)) !== snapshot
+    )
+      throw new CollectionError('dns-protection-unavailable');
+    if (recheckDns) await check();
+    requestSignal.throwIfAborted();
     return { type, text: decodeDocument(bytes, type) };
   } catch (error) {
     if (!response.body?.locked) void response.body?.cancel().catch(() => {});
+    throw error;
+  }
+}
+
+/** One staging-approved Profile B cycle. Received RSS still goes through the R03 item cap. */
+export async function readFirstNasaRss(
+  approval: import('../release/first-operation').FirstOperation,
+  signal: AbortSignal,
+  fetcher: typeof fetch = globalThis.fetch,
+) {
+  signal.throwIfAborted();
+  if (!(await approval.startNasa()))
+    throw new CollectionError('policy-changed');
+  const io: TrialIo = {
+    resolve: boundedDnsResolver(nasaHostname, fetcher),
+    fetch: (request) => fetcher(request),
+  };
+  const check = async () => {
+    if (!(await approval.nasaActive()))
+      throw new CollectionError('policy-changed');
+  };
+  try {
+    let robotsDns = '';
+    const robots = await acquireResponse(
+      nasaOrigin + '/robots.txt',
+      true,
+      {
+        io,
+        signal,
+        check,
+        reserveRequest: () => approval.reserveNasaRequest(1),
+        recordDns(snapshot) {
+          robotsDns = snapshot;
+        },
+      },
+      true,
+    );
+    const { digest } = await import('../collection/text');
+    if (
+      !/^text\/plain(?:;|$)/i.test(robots.type) ||
+      !robotsPolicy(robots.text, nasaFeed).allowed
+    )
+      throw new CollectionError('robots-denied');
+    if (!(await approval.pinNasaRobots(await digest(robots.text))))
+      throw new CollectionError('policy-changed');
+    const feed = await acquireResponse(
+      nasaFeed,
+      false,
+      {
+        io,
+        signal,
+        check,
+        reserveRequest: () => approval.reserveNasaRequest(2),
+        recordDns(snapshot) {
+          if (snapshot !== robotsDns)
+            throw new CollectionError('dns-protection-unavailable');
+        },
+      },
+      true,
+    );
+    if (!/^(application\/(?:rss\+xml|xml)|text\/xml)(?:;|$)/i.test(feed.type))
+      throw new CollectionError('invalid-content-type');
+    return feed;
+  } catch (error) {
+    await approval.stop();
     throw error;
   }
 }

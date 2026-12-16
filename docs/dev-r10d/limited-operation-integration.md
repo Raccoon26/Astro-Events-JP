@@ -1,5 +1,50 @@
 # 개인용 제한 운영 일괄 검토
 
+## 최초 실사용 승인 명세
+
+기준은 Draft [PR #55](https://github.com/Raccoon26/Astro-Events-JP/pull/55)의 `27582e8307bdaaf0010c3007c71083bd8737aa7c`이다. 기존 #53·#54 및 합성 시험 증거를 보존한다. 아래 항목은 각각 독립적인 승인으로 처리한다. 이번 후보의 원격 Worker 진입점, Cron, 알림 설정은 진단 모드를 유지한다. 로컬 연결 코드가 있어도 최초 실사용 전 staging의 과학 수신·편집·Outbox 운영 DB 식별과 계정 계측 바인딩을 확인해야 한다. 격리 fixture의 허가 및 증거값은 staging 권한 근거로 쓰지 않는다.
+
+### Staging 읽기와 DDL
+
+2026-12-17 JST에 지정 계정과 DB ID를 고정한 기존 guarded Wrangler 인증으로 `d1 info DB --env staging --json`을 시도했다. Cloudflare는 인증 오류 `10000`을 반환했다. 앞선 REST 계정 읽기 세션도 상세 조회에서 HTTP 401을 반환했다. 현재 원격 마이그레이션 번호와 북마크는 미확인이다. `0004`는 2026-12-10의 마지막 확인값이다. 다음 읽기 단계는 지정 계정의 **D1 Read** 권한을 사용해 staging DB `14a756a0-4721-482a-9021-47d237be6f02`의 상세, `SELECT` 원장·테이블 목록 및 현재 북마크만 조회한다. 준비한 `scripts/first-operation-inspect.mjs`는 이 고정 대상에만 읽기 요청을 만들며 DDL·복구 엔드포인트를 호출하지 않는다. 북마크는 적용 직전에 다시 확보한다. [D1 조회 권한](https://developers.cloudflare.com/api/d1/methods/query/) · [D1 북마크 읽기](https://developers.cloudflare.com/api/d1/time-travel/methods/get-bookmark/)
+
+확정한 신규 추가형 파일은 [staging 최초 실행 원장](../../staging/first-operation.sql)이며 SHA-256은 `44587e559da2be045b41b42b71c84324cdbfd265337fa232391118c0f7559701`이다. 기본 마이그레이션 디렉터리 밖에 있으며, 한 테이블만 만들고 승인 행을 삽입하지 않는다. 별도 DDL로 필요한 과학 수신·편집·Outbox 테이블과 기존 선행 마이그레이션은 실제 staging 원장을 대조한 뒤 적용 목록, 순서 및 SHA-256을 따로 확정한다. 새 테이블의 `stopped=1`은 다음 요청과 발송을 차단한다. 백업 복구가 필요하면 staging 트리거와 외부 전송을 닫고 적용 직전 북마크 및 당시 배포 ID에 한해 별도 복구 승인을 받는다. 복구 뒤 기존 Outbox 및 발송 원장과 대조하고 결과 불명 메시지를 재전송하지 않는다. [D1 복구 조건](https://developers.cloudflare.com/d1/reference/time-travel/)
+
+### 승인 및 중단 조건
+
+| 항목                   | 승인 요청의 정확한 범위                                                                                                                                                      | 중단과 복구                                                                                                                                                   |
+| ---------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| NASA Profile B         | staging 승인 행에 별도 만료를 넣어 `https://www.nasa.gov:443`의 `/robots.txt` 및 `/news-release/feed/` 두 경로의 실제 TCP 피어 미입증 위험만 수용                            | 지정 DNS 전후 응답이나 호스트, TLS·robots 검사가 불일치하거나 지원하지 않는 CNAME·IPv6 응답이면 닫는다. 실제 CNAME, TLS, CPU는 원격 미확인이다.               |
+| NASA 첫 수집           | 지정 staging 후보와 시간창에서 한 사이클, `GET` 최대 2회, 리다이렉트 0회, 응답당 256 KiB, 기존 R03 파서 항목 12개, 격리 저장                                                 | 승인·비용·DNS·크기·검역·시간 위반 시 영속 원장을 정지한다. 시작·요청 기록은 되돌리지 않는다. 후속 사이클이나 추가 기사·이미지 요청으로 보상하지 않는다.       |
+| Telegram 첫 발송       | 기존 보안 저장소에서 확인할 본인 개인 채팅 및 봇 한 개, 승인된 복사용 기사·본문 지문 한 건, `getMe`·`getChat` 각 1회, `sendMessage` 최대 1회, 자동 재시도 및 파일 업로드 0회 | 동의·판본·권리·소유자·비용·만료를 발송 전 검사한다. 빈 응답·타임아웃·무효 영수증은 `uncertain`으로 남겨 재발송하지 않는다.                                    |
+| Staging D1             | ID `14a756a0-4721-482a-9021-47d237be6f02`, 확인된 원장, 승인된 추가 SQL 목록·각 SHA-256 및 적용 직전 북마크. 현재 확정 파일은 위 단일 ledger DDL이다.                        | 권한·현재 스키마·예상과 실제 D1 사용량·백업 근거가 다르면 적용하지 않는다. 적용 후 무결성 또는 진단 실패 시 외부 효과를 닫고 승인된 버전·북마크에서 복구한다. |
+| PR 병합                | #55의 승인 시점 정확한 HEAD와 `main`의 `quality` 보호 조건. 기존 #53·#54는 원본 증거로 유지                                                                                  | 필수 검사가 부족하거나 HEAD·대상 범위가 바뀌면 Draft 상태를 유지한다. 병합이 유발할 수 있는 기존 staging 진단 배포도 검토한다.                                |
+| Production 제한 활성화 | `astro-events-jp-production`의 대상 배포 SHA와 공식 사용량, staging 실증 후 별도 승인된 한 사이클·본인 메시지 1건                                                            | staging 전용 원장은 Production에서 열리지 않는다. Production용 대상·허가·중단과 복구 시점을 새로 확정한 뒤 승인한다.                                          |
+
+Profile A의 기존 Node HTTPS 전송은 실제 소켓 피어와 TLS 이름을 함께 검사한다. Workers의 `node:https` 구현은 관리형 `fetch()`를 사용하고 소켓 접근·SNI 옵션을 제공하지 않는다. 기존 전송기를 그대로 재사용해 결속을 입증할 수 없다고 판단했다. Profile B 후보는 기존 DoH 응답 상한·공개 주소 검사·HTTPS 스트림 상한을 재사용한다. `robots.txt`는 승인된 첫 요청의 규칙을 검사한 뒤 해시를 원자적으로 봉인하며, 기존 승인 해시가 있으면 정확히 일치해야 한다. 두 번째 요청을 허용하기 전에 첫 결과와 DNS를 다시 대조한다. 이 조건으로 실제 TCP 피어 결속이 생기지는 않는다. [Workers Node HTTPS 제약](https://developers.cloudflare.com/workers/runtime-apis/nodejs/https/) · [Workers TCP 소켓](https://developers.cloudflare.com/workers/runtime-apis/tcp-sockets/)
+
+기존 Windows 보안 저장소는 자격 형식과 동일한 본인 대화 ID 설정을 로컬에서 확인했다. 봇과 대화의 실제 서버 신원은 승인된 창의 위 두 확인 요청으로 대조한다. 후보 코드는 기존 과학 Outbox의 동의 및 권리 가드, 쓰기 전 `started` 기록, 영수증 기록을 사용한다. 영속 1회 한도는 승인한 대화 바인딩 지문과 기사 본문 지문 및 활성 Outbox 복사 임대를 동시에 검사한다. 해당 코드로 NASA 또는 Telegram 엔드포인트에 실요청하지 않았다.
+
+### 비용 장부와 CI
+
+`60 Workers / D1 읽기 88,300행 / 쓰기 4,062행`은 수집·편집·전송 한 묶음의 **보수적 예약 환산**이다. R10C 합성 시험 상한 `20,000읽기 / 5,000쓰기`는 합성 시험 세대에만 적용하며 운영 승인으로 전용하지 않는다. 최초 운영 후보는 기본 예약과 staging DDL·감독·정리를 별도 필드로 받아 합산하고, 호출당 subrequest는 각 단계의 합계 대신 최댓값을 평가한다. 운영 계측이 없거나 15분 내 같은 UTC 날짜의 유효한 값이 없으면 실행을 막는다.
+
+| 예약 항목                            | Workers 환산 | D1 읽기 | D1 쓰기 |
+| ------------------------------------ | -----------: | ------: | ------: |
+| 수집·검역·편집·Telegram 1건          |           60 |  88,300 |   4,062 |
+| 원장 DDL만 적용하는 경우의 제안 여유 |            1 |     100 |      50 |
+| 감독·계측의 제안 여유                |            4 |   4,000 |     200 |
+| 정지·정리의 제안 여유                |            2 |   1,500 |      60 |
+| 원장 DDL만 포함한 조건부 합계        |           67 |  93,900 |   4,372 |
+
+조건부 합계는 staging D1의 미확인 선행 DDL이나 과학 테이블 추가를 포함하지 않는다. 적용 목록과 로컬 측정으로 나머지 초기화 비용을 채울 때까지 승인된 운영 총량은 미확정이다. 계정 GraphQL의 12월 17일 00:27 JST 보고값은 Workers 6건, D1 7읽기, 0쓰기다. 같은 UTC일 Observability는 Free·정상 및 36,917바이트를 보고했다. 계정 D1 저장량과 실제 운영 CPU는 미확인이다. 실제 사용은 지정 계정 Free·잔량·공식 CPU 10ms와 최종 합산 예약이 확인될 때만 월 추가 비용 0엔을 전제로 검토한다. [Workers 한도](https://developers.cloudflare.com/workers/platform/limits/) · [D1 가격](https://developers.cloudflare.com/d1/platform/pricing/)
+
+기준 HEAD의 필수 `quality`는 push와 PR에서 각각 통과했다. Windows Flutter·Android, R04 계약, R06 인증도 통과했다. 앱 워크플로가 실패로 표시된 이유는 선택 `iOS unsigned` 작업이 macOS arm64 호스팅 실행기를 배정받지 못해 취소됐기 때문이다. iOS 컴파일은 시작되지 않았다. 현재 통합 브랜치를 사용하고 기준 HEAD 이력을 보존한다.
+
+---
+
+## 기존 통합 검토의 이력
+
 대상은 Cloudflare 계정 `1514f5aa90cda572796a699965567bee`, Astro-Events-JP의 지정 staging과 `dev/dev-r10cd-limited` 통합 후보다. R10C [PR #53](https://github.com/Raccoon26/Astro-Events-JP/pull/53) `951467b`를 기반으로 R10D [PR #54](https://github.com/Raccoon26/Astro-Events-JP/pull/54) `b2dc59f`의 고유 변경 여섯 개를 원래 순서로 옮겼다. 양쪽에서 동일 패치로 확인된 계정 고정 회귀 기준 변경 한 개는 R10C 이력을 사용한다. 기존 Draft, 회차 복구, 원자적 예약, 고정 D1 원장, PC 독립 실증과 Pilot 6/10회 및 기존 성공 1회를 유지한다. 연속 성공과 안정성 시험은 승인된 제한 운영과 병행한다.
 
 ## 통합 검증 범위

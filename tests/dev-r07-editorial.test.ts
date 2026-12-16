@@ -23,15 +23,21 @@ import {
   readPreferences,
 } from '../src/editorial/preferences';
 import { EditorialStudio } from '../src/editorial/studio';
+import {
+  FirstArticleTelegram,
+  privateTelegramBindingHash,
+} from '../src/notifications/live-providers';
 import { validateLength } from '../src/posts/length';
 import { PostStore } from '../src/posts/store';
 import { D1SourceRegistry } from '../src/registry';
+import { FirstOperation } from '../src/release/first-operation';
 import { sealCapture } from '../src/unattended/envelope';
 import {
   approvalFingerprint,
   ScheduledCollector,
 } from '../src/unattended/runner';
 import { IsolatedCollectionStore } from '../src/unattended/store';
+import { readFirstNasaRss } from '../src/unattended/trial-transport';
 import { VerificationStore } from '../src/verification/store';
 import {
   approvalFixture,
@@ -130,6 +136,226 @@ async function queued(env: Fixture, id = 'r07-fact') {
   expect(batch?.parts.map((p) => p.part)).toEqual(['copy', 'management']);
   return { draft, copy: batch!.parts[0]!.id, manage: batch!.parts[1]!.id };
 }
+
+async function firstOperation(e: Fixture, metered = true) {
+  await e.db
+    .prepare(`CREATE TABLE deployment_identity (
+    singleton INTEGER PRIMARY KEY, environment TEXT, database_name TEXT, schema_version INTEGER)`)
+    .run();
+  await e.db
+    .prepare(
+      "INSERT INTO deployment_identity VALUES(1,'staging','astro-events-jp-staging',2)",
+    )
+    .run();
+  await e.db.prepare(readFileSync('staging/first-operation.sql', 'utf8')).run();
+  const overhead = {
+    requests: 1,
+    reads: 100,
+    writes: 20,
+    databaseBytes: 1024,
+    telemetry: 8192,
+    subrequests: 1,
+  };
+  return new FirstOperation(
+    e.db,
+    {
+      account: '1514f5aa90cda572796a699965567bee',
+      databaseId: '14a756a0-4721-482a-9021-47d237be6f02',
+    },
+    () =>
+      metered ? { ...observation(e.clock()), provenance: 'cloudflare' } : null,
+    { migration: overhead, supervision: overhead, cleanup: overhead },
+    e.clock,
+  );
+}
+
+it.each([
+  'approved',
+  'no-risk-approval',
+  'no-metrics',
+  'dns-change',
+  'redirect',
+])(
+  'fences the first NASA Profile B cycle (%s)',
+  async (mode) => {
+    const e = await fixture();
+    const operation = await firstOperation(e, mode !== 'no-metrics');
+    const expires = e.clock() + 600_000;
+    await e.db
+      .prepare(
+        'INSERT INTO r10_first_operation(singleton,nasa_until,nasa_profile_b_until) VALUES(1,?,?)',
+      )
+      .bind(expires, mode === 'no-risk-approval' ? null : expires)
+      .run();
+    const https: string[] = [];
+    let dnsCalls = 0;
+    const mock = (async (input: Request | URL | string) => {
+      if (input instanceof Request) {
+        expect(input.method).toBe('GET');
+        expect(input.redirect).toBe('manual');
+        const path = new URL(input.url);
+        expect(path.origin).toBe('https://www.nasa.gov');
+        https.push(path.pathname);
+        if (path.pathname === '/robots.txt')
+          return mode === 'redirect'
+            ? Response.redirect('https://www.nasa.gov/robots-old.txt')
+            : new Response('User-agent: *\nAllow: /news-release/feed/\n');
+        expect(path.pathname).toBe('/news-release/feed/');
+        return new Response('<rss/>', {
+          headers: { 'Content-Type': 'application/rss+xml' },
+        });
+      }
+      const query = new URL(input);
+      expect(query.origin).toBe('https://cloudflare-dns.com');
+      expect(query.searchParams.get('name')).toBe('www.nasa.gov');
+      const type = Number(query.searchParams.get('type'));
+      const question = { name: 'www.nasa.gov.', type };
+      dnsCalls++;
+      return Response.json(
+        {
+          Status: 0,
+          TC: false,
+          Question: [question],
+          ...(type === 1
+            ? {
+                Answer: [
+                  {
+                    ...question,
+                    data:
+                      mode === 'dns-change' && dnsCalls > 2
+                        ? '1.1.1.2'
+                        : '1.1.1.1',
+                  },
+                ],
+              }
+            : {}),
+        },
+        { headers: { 'Content-Type': 'application/dns-json' } },
+      );
+    }) as typeof fetch;
+    const signal = AbortSignal.timeout(15_000);
+    const read = readFirstNasaRss(operation, signal, mock);
+    if (mode === 'approved') {
+      expect(await read).toMatchObject({ text: '<rss/>' });
+      await expect(readFirstNasaRss(operation, signal, mock)).rejects.toThrow(
+        'policy-changed',
+      );
+      expect(https).toEqual(['/robots.txt', '/news-release/feed/']);
+      expect(dnsCalls).toBe(8);
+    } else {
+      await expect(read).rejects.toThrow(
+        mode === 'dns-change'
+          ? 'dns-protection-unavailable'
+          : mode === 'redirect'
+            ? 'unsafe-redirect'
+            : mode === 'no-metrics'
+              ? 'FIRST_OPERATION_BUDGET'
+              : 'policy-changed',
+      );
+      expect(https).toEqual(
+        mode === 'dns-change' || mode === 'redirect' ? ['/robots.txt'] : [],
+      );
+      if (mode === 'dns-change' || mode === 'redirect') {
+        expect(
+          await e.db
+            .prepare('SELECT stopped FROM r10_first_operation')
+            .first('stopped'),
+        ).toBe(1);
+      }
+    }
+  },
+  20_000,
+);
+
+it.each(['receipt', 'uncertain', 'no-approval'])(
+  'allows only the approved first private Telegram copy (%s)',
+  async (mode) => {
+    const e = await fixture();
+    await seedOne(e.catalog, sample('fact'));
+    await e.delivery.preferences('reader-a', '1100', pref(), 0);
+    const { copy, manage } = await queued(e);
+    const operation = await firstOperation(e);
+    const secrets = {
+      botToken: '12345:' + 'a'.repeat(28),
+      botUsername: 'fixture_astronomy_bot',
+      chatId: '1100',
+      userId: '1100',
+    };
+    const hash = await e.db
+      .prepare('SELECT body_hash FROM r07_outbox WHERE id=?')
+      .bind(copy)
+      .first<string>('body_hash');
+    await e.db
+      .prepare(
+        'INSERT INTO r10_first_operation(singleton,telegram_until,telegram_delivery,telegram_body_hash,telegram_binding_hash) VALUES(1,?,?,?,?)',
+      )
+      .bind(
+        mode === 'no-approval' ? null : e.clock() + 600_000,
+        copy,
+        hash,
+        await privateTelegramBindingHash(secrets),
+      )
+      .run();
+    const calls: string[] = [];
+    const mock = (async (input: URL | string, init: RequestInit) => {
+      const url = new URL(input);
+      expect(url.origin).toBe('https://api.telegram.org');
+      const method = url.pathname.split('/').at(-1)!;
+      calls.push(method);
+      if (method === 'getMe')
+        return Response.json({
+          ok: true,
+          result: { id: 5, is_bot: true, username: secrets.botUsername },
+        });
+      if (method === 'getChat')
+        return Response.json({
+          ok: true,
+          result: { id: 1100, type: 'private' },
+        });
+      expect(method).toBe('sendMessage');
+      const payload = JSON.parse(String(init.body));
+      expect(payload.chat_id).toBe('1100');
+      expect(payload).not.toHaveProperty('photo');
+      if (mode === 'uncertain') throw Error('response lost');
+      return Response.json({
+        ok: true,
+        result: {
+          chat: { type: 'private', id: 1100 },
+          message_id: 7,
+          text: payload.text,
+        },
+      });
+    }) as typeof fetch;
+    const wire = new FirstArticleTelegram(operation, secrets, mock, e.clock);
+    expect(await e.delivery.dispatchFirstArticle(manage, wire)).toMatchObject({
+      state: 'unchanged',
+    });
+    const outcome = await e.delivery.dispatchFirstArticle(copy, wire);
+    expect(outcome.state).toBe(
+      mode === 'receipt' ? 'sent' : mode === 'uncertain' ? 'uncertain' : 'held',
+    );
+    expect(await e.delivery.dispatchFirstArticle(copy, wire)).toMatchObject({
+      state: 'unchanged',
+    });
+    expect(calls).toEqual(
+      mode === 'no-approval' ? [] : ['getMe', 'getChat', 'sendMessage'],
+    );
+    if (mode === 'uncertain') {
+      expect(
+        await e.db
+          .prepare('SELECT next_attempt FROM r07_outbox WHERE id=?')
+          .bind(copy)
+          .first('next_attempt'),
+      ).toBeNull();
+      expect(
+        await e.db
+          .prepare('SELECT stopped FROM r10_first_operation')
+          .first('stopped'),
+      ).toBe(1);
+    }
+  },
+  25_000,
+);
 
 async function nasaIntake(e: Fixture, feed: () => Response) {
   const candidate = scienceSourceCandidates.find(({ id }) => id === 'nasa');

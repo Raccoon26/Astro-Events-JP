@@ -2,6 +2,7 @@ import { contentId } from '../astronomy/catalog/science';
 import type { ContentKind } from '../astronomy/contracts';
 import { digest } from '../collection/text';
 import { FakeNotificationWire } from '../notifications/fake';
+import { FirstArticleTelegram } from '../notifications/live-providers';
 import { NotificationProtocol } from '../notifications/protocol';
 import { DeliveryFault } from '../notifications/types';
 import { jst, labels, type Prepared } from './compose';
@@ -489,11 +490,26 @@ export class ScienceTelegram {
     return { state: 'held' as const };
   }
   async dispatch(id: string, wire: FakeNotificationWire) {
+    if (!(wire instanceof FakeNotificationWire))
+      throw Error('STUDIO_BUDGET_OR_MODE');
+    return this.dispatchThrough(id, wire);
+  }
+
+  async dispatchFirstArticle(id: string, wire: FirstArticleTelegram) {
     if (
-      !(wire instanceof FakeNotificationWire) ||
-      !(await this.studio.budget(true))
+      !(wire instanceof FirstArticleTelegram) ||
+      wire.operation.db !== this.studio.db
     )
       throw Error('STUDIO_BUDGET_OR_MODE');
+    return this.dispatchThrough(id, wire);
+  }
+
+  private async dispatchThrough(
+    id: string,
+    wire: FakeNotificationWire | FirstArticleTelegram,
+  ) {
+    const first = wire instanceof FirstArticleTelegram ? wire : null;
+    if (!(await this.studio.budget(true))) throw Error('STUDIO_BUDGET_OR_MODE');
     const row = await this.delivery(id),
       now = this.studio.clock();
     if (
@@ -509,6 +525,8 @@ export class ScienceTelegram {
     const valid = await this.payload(row);
     if (!valid) return this.held(id, 'SOURCE_OR_CONSENT_CHANGED');
     if (endOfQuiet(now, valid.prefs) > now) return { state: 'quiet' as const };
+    if (first && (row.part !== 'copy' || row.state !== 'pending'))
+      return { state: 'unchanged' as const };
     const owner = crypto.randomUUID();
     const startedGuard = (guards: Fence[]) =>
       [
@@ -531,6 +549,14 @@ export class ScienceTelegram {
       ...args(valid.fences),
     ).first();
     if (!claimed) return { state: 'unchanged' as const };
+    if (first) {
+      try {
+        if (!(await first.confirm(id, row.body_hash, valid.target.chat)))
+          return this.held(id, 'FIRST_TELEGRAM_NOT_AUTHORIZED', owner);
+      } catch {
+        return this.held(id, 'FIRST_TELEGRAM_IDENTITY_UNVERIFIED', owner);
+      }
+    }
     const reaffirmed = await this.payload(row),
       at = this.studio.clock();
     if (!reaffirmed || endOfQuiet(at, reaffirmed.prefs) > at)
@@ -556,25 +582,39 @@ export class ScienceTelegram {
       return this.held(id, 'START_GUARD_CHANGED', owner);
     let receipt: string, status: 'failed' | 'uncertain';
     try {
-      const response = await new NotificationProtocol(
-        wire,
-        this.studio.clock,
-      ).telegram(reaffirmed.target.chat, {
-        chat_id: reaffirmed.target.chat,
-        text: row.body,
-        link_preview_options: { is_disabled: true },
-        ...(row.part === 'copy' && reaffirmed.keyboard?.length
-          ? { reply_markup: { inline_keyboard: reaffirmed.keyboard } }
-          : {}),
-      });
-      receipt = response.externalId;
+      if (wire instanceof FirstArticleTelegram) {
+        receipt = await wire.send(
+          id,
+          row.body_hash,
+          owner,
+          reaffirmed.target.chat,
+          row.body,
+          reaffirmed.keyboard,
+        );
+      } else {
+        const response = await new NotificationProtocol(
+          wire,
+          this.studio.clock,
+        ).telegram(reaffirmed.target.chat, {
+          chat_id: reaffirmed.target.chat,
+          text: row.body,
+          link_preview_options: { is_disabled: true },
+          ...(row.part === 'copy' && reaffirmed.keyboard?.length
+            ? { reply_markup: { inline_keyboard: reaffirmed.keyboard } }
+            : {}),
+        });
+        receipt = response.externalId;
+      }
     } catch (error) {
       status =
         error instanceof DeliveryFault && !error.uncertain
           ? 'failed'
           : 'uncertain';
       const raw =
-        error instanceof DeliveryFault && status === 'failed' && error.retryAt
+        !first &&
+        error instanceof DeliveryFault &&
+        status === 'failed' &&
+        error.retryAt
           ? Date.parse(error.retryAt)
           : NaN;
       await this.finish(
@@ -584,6 +624,7 @@ export class ScienceTelegram {
         null,
         Number.isFinite(raw) ? raw : null,
       );
+      if (first) await first.operation.stop();
       return { state: status };
     }
     const saved = await this.finish(id, owner, 'sent', receipt, null);
