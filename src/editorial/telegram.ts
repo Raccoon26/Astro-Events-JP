@@ -627,22 +627,41 @@ export class ScienceTelegram {
     if (!short(id) || !(await this.studio.budget()))
       throw Error('RECOVERY_OR_BUDGET');
     const now = this.studio.clock();
-    const row = await this.delivery(id);
-    if (
-      !row?.owner ||
-      row.lease === null ||
-      row.lease > now ||
-      row.state !== 'sending'
-    )
+    const row = await this.sql(
+      `SELECT id,owner,lease,started FROM r07_outbox WHERE id=? AND state='sending'`,
+      id,
+    ).first<Pick<Delivery, 'id' | 'owner' | 'lease' | 'started'>>();
+    return this.recoverLease(row, now);
+  }
+
+  async recoverExpired() {
+    if (!(await this.studio.budget())) throw Error('RECOVERY_OR_BUDGET');
+    const now = this.studio.clock();
+    const { results } = await this.sql(
+      `SELECT id,owner,lease,started FROM r07_outbox
+      WHERE state='sending' AND lease<=? ORDER BY lease,id LIMIT 2`,
+      now,
+    ).all<Pick<Delivery, 'id' | 'owner' | 'lease' | 'started'>>();
+    const recovered = [];
+    for (const row of results)
+      recovered.push({ id: row.id, ...(await this.recoverLease(row, now)) });
+    return recovered;
+  }
+
+  private async recoverLease(
+    row: Pick<Delivery, 'id' | 'owner' | 'lease' | 'started'> | null,
+    now: number,
+  ) {
+    if (!row?.owner || row.lease === null || row.lease > now)
       return { state: 'unchanged' as const };
     if (row.started !== null) {
-      const ok = await this.finish(id, row.owner, 'uncertain', null, null);
+      const ok = await this.finish(row.id, row.owner, 'uncertain', null, null);
       return { state: ok ? 'uncertain' : 'unchanged' };
     }
     const reset = await this.sql(
       `UPDATE r07_outbox SET state='pending',owner=NULL,lease=NULL,attempts=attempts-1
       WHERE id=? AND owner=? AND lease<=? AND started IS NULL AND state='sending' RETURNING id`,
-      id,
+      row.id,
       row.owner,
       now,
     ).first();
