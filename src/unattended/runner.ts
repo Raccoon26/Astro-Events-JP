@@ -5,6 +5,7 @@ import { digest } from '../collection/text';
 import {
   type Approval,
   CollectionError,
+  type Limits,
   type Transport,
 } from '../collection/types';
 import type { AccountObservation } from '../operations/policy';
@@ -52,6 +53,9 @@ export class ScheduledCollector {
     private readonly readSource: SourceReader,
     private readonly transport: Transport,
     private readonly clock = Date.now,
+    private readonly httpLimits: Partial<
+      Pick<Limits, 'maxRequests' | 'maxRedirects' | 'maxRetries'>
+    > = {},
   ) {}
 
   async tick(
@@ -125,7 +129,13 @@ export class ScheduledCollector {
       http = new SafeHttpCollector(
         this.transport,
         snapshot.approval,
-        { maxRequests: requestLimit },
+        {
+          ...this.httpLimits,
+          maxRequests: Math.min(
+            this.httpLimits.maxRequests ?? requestLimit,
+            requestLimit,
+          ),
+        },
         true,
         this.clock,
         undefined,
