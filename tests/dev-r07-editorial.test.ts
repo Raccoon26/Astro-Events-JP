@@ -679,13 +679,17 @@ it('recovers a lease before dispatch but keeps an interrupted transfer uncertain
       )
       .run();
   await set(copy, null);
-  expect(await e.delivery.recover(copy)).toMatchObject({ state: 'pending' });
+  await set(manage, expire - 1000);
+  expect(await e.delivery.recoverExpired()).toEqual(
+    expect.arrayContaining([
+      { id: copy, state: 'pending' },
+      { id: manage, state: 'uncertain' },
+    ]),
+  );
+  expect(await e.delivery.recoverExpired()).toEqual([]);
+  expect(e.simulator.requests).toHaveLength(0);
   expect(await e.delivery.dispatch(copy, e.simulator)).toMatchObject({
     state: 'sent',
-  });
-  await set(manage, expire - 1000);
-  expect(await e.delivery.recover(manage)).toMatchObject({
-    state: 'uncertain',
   });
   expect(await e.delivery.dispatch(manage, e.simulator)).toMatchObject({
     state: 'unchanged',
