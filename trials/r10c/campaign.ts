@@ -8,6 +8,7 @@ export const maxCampaignSlots = 1200;
 const maxDailySlots = 100;
 export const personalPilotLimit = 10;
 const storeLimit = 32_000_000;
+const collectionStorageReserve = 1_200_000;
 
 const limits = {
   requests: [9, DAILY_BUDGET.requests * 0.8],
@@ -233,7 +234,9 @@ export async function reserveCampaignSlot(
     !count(account.projectDbBytes) ||
     account.projectDbBytes + storeLimit >= DAILY_BUDGET.databaseBytes * 0.8 ||
     !count(account.trialDbBytes) ||
-    account.trialDbBytes >= storeLimit
+    account.trialDbBytes +
+      (typeof mode === 'object' ? collectionStorageReserve : 0) >=
+      storeLimit
   )
     return null;
 
@@ -254,20 +257,29 @@ export async function reserveCampaignSlot(
   }
   if (reservationsAvailable < 1) return null;
 
-  // A settled predecessor is mandatory. Its contiguous prefix makes the
-  // immutable day ordinal equal to the number of reservations including this one.
+  // Structural reservations may skip unclaimed slots and closed failures.
+  // Day ordinals conservatively still charge each earlier planned reservation.
   const statement = db
     .prepare(`UPDATE r10c_campaign_slots AS s SET claimed_at=?1
     WHERE at=?2 AND claimed_at IS NULL AND ${active}
-      AND (s.ordinal=1 OR EXISTS (
+      AND ${
+        typeof mode === 'object'
+          ? `NOT EXISTS(SELECT 1 FROM (
+        SELECT p.at,p.claimed_at,p.settled_at FROM r10c_campaign_slots p WHERE p.ordinal<s.ordinal
+        AND p.claimed_at IS NOT NULL ORDER BY p.ordinal DESC LIMIT 1
+      ) p WHERE p.settled_at IS NULL AND NOT EXISTS(SELECT 1 FROM r10c_supervisor_meter m
+        WHERE m.slot=p.at AND m.generation=?4 AND m.account=?7 AND m.profile_payload IN ('deferred:cpu','deferred:metrics','deferred:network')
+        AND p.claimed_at+${trialCollectionMs}<=?1))`
+          : `(s.ordinal=1 OR EXISTS (
         SELECT 1 FROM r10c_campaign_slots p WHERE p.ordinal=s.ordinal-1 AND p.settled_at IS NOT NULL
-      ))
+      ))`
+      }
       AND s.day_ordinal<=?3${
         typeof mode === 'object'
           ? `
       AND EXISTS(SELECT 1 FROM r10c_campaign_control WHERE id=1 AND opens_at=?4)
       AND EXISTS(SELECT 1 FROM r10c_supervisor_meter WHERE slot=s.at AND generation=?4
-        AND recorded_at=?5 AND payload=?6 AND account=?7)`
+        AND recorded_at=?5 AND payload=?6 AND account=?7 AND profile_payload IS NULL)`
           : ''
       }
     RETURNING ordinal,variant,build`)
@@ -324,6 +336,7 @@ export type SettlementFence = {
   claimedAt: number;
   final: boolean;
   deadline: number;
+  recoverable?: boolean;
 };
 
 /** Trusted analytics adapter input. Missing telemetry never approves the next slot. */

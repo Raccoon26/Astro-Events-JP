@@ -2,6 +2,7 @@ import planEvidence from '../../data/cloudflare-plan-evidence.json';
 import type { AccountProfile, UsageParts } from './account-meter';
 import type { AccountReading } from './campaign';
 import { isWorkerRoster } from './cron-roster';
+import { DeferredSlot } from './slot-recovery';
 import {
   splitProfileOffset,
   structuralOffsets,
@@ -101,7 +102,9 @@ export async function writeUsageReceipt<K extends StructuralPhase>(
   if (!permit) return false;
   const reading = await read(phase);
   const end = clock();
-  if (!validReading(reading, at, start, end)) throw Error('USAGE_EXPIRED');
+  if (end - start >= 12_000 || end > at + trialStartDelayMs)
+    throw new DeferredSlot('metrics', 'USAGE_EXPIRED');
+  if (!validReading(reading, at, start, end)) throw Error('USAGE_INVALID');
   const result = await db
     .prepare(`UPDATE ${tables.receipt} SET recorded_at=?6,payload=?7
     WHERE slot=?1 AND phase=?2 AND generation=?3 AND account=?4 AND started_at=?5 AND recorded_at IS NULL
@@ -121,7 +124,7 @@ export async function loadStructuralRoster(
     WHERE slot=? AND phase='roster' AND generation=? AND account=? AND recorded_at IS NOT NULL`)
     .bind(slot, generation, planEvidence.accountId)
     .first<{ started_at: number; recorded_at: number; payload: string }>();
-  if (!row) throw Error('ROSTER_RECEIPT_MISSING');
+  if (!row) throw new DeferredSlot('metrics', 'ROSTER_RECEIPT_MISSING');
   const reading = JSON.parse(row.payload) as StructuralParts['roster'];
   if (
     !validReading(
@@ -146,8 +149,10 @@ export function combineStructuralEvidence(
   slot: number,
 ) {
   const entries = new Map(rows.map((row) => [row.phase, row]));
+  if (rows.length < 9 && entries.size === rows.length)
+    throw new DeferredSlot('metrics', 'STRUCTURAL_EVIDENCE_MISSING');
   if (rows.length !== 9 || entries.size !== 9)
-    throw Error('STRUCTURAL_EVIDENCE_MISSING');
+    throw Error('STRUCTURAL_EVIDENCE_INVALID');
   const ticks: [number, number][] = [];
   function part<K extends StructuralPhase>(phase: K): StructuralParts[K] {
     const row = entries.get(phase);

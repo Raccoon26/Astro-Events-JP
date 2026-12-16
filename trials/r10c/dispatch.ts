@@ -73,7 +73,9 @@ export async function dispatchProtectedSlot(
       await db
         .prepare(`UPDATE r10c_campaign_control SET stopped=1,stopped_at=?1
         WHERE id=1 AND opens_at=?2 AND stopped_at IS NULL
-        AND EXISTS(SELECT 1 FROM r10c_campaign_slots WHERE at=?3 AND claimed_at IS NULL)`)
+        AND EXISTS(SELECT 1 FROM r10c_campaign_slots WHERE at=?3 AND claimed_at IS NULL)
+        AND NOT EXISTS(SELECT 1 FROM r10c_supervisor_meter WHERE slot=?3 AND generation=?2
+          AND profile_payload GLOB 'deferred:*')`)
         .bind(clock(), generation, scheduledAt)
         .run();
       return false;

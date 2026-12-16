@@ -238,9 +238,6 @@ describe('isolated scheduled acquisition and intake', () => {
       ),
     ).toMatchObject({ code: 'free-budget' });
     expect(
-      await worker.tick(event, initial, metrics({ cpuP99Ms: 8 }), signal()),
-    ).toMatchObject({ code: 'cpu-budget' });
-    expect(
       await worker.tick(
         event,
         initial,

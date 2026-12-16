@@ -373,7 +373,7 @@ it('installs structural ticks once while retaining prior receipts and the fixed-
   ).toBe(6);
 }, 15_000);
 
-it('opens one 30-slot stability window only after three signed and settled Pilot results', async () => {
+it('opens a separate stability window from the verified ledger without requiring three settled results', async () => {
   const original = await close(start, 1);
   const pilot = planAt(start + 90 * minute, 5, 'usage');
   await rotateProtectedPilot(db, {
@@ -435,7 +435,9 @@ it('opens one 30-slot stability window only after three signed and settled Pilot
     ).map(({ at }) => [at, '0 0 * * *']),
   );
   const request = { previous, next, crons, completedPilotAttempts: 8 };
-  await expect(prepareProtectedStability(db, request)).rejects.toThrow();
+  await expect(
+    prepareProtectedStability(db, { ...request, completedPilotAttempts: 7 }),
+  ).rejects.toThrow();
   expect(
     await db
       .prepare(
@@ -443,11 +445,6 @@ it('opens one 30-slot stability window only after three signed and settled Pilot
       )
       .first(),
   ).toBeNull();
-  await db
-    .prepare(
-      'UPDATE r10c_campaign_slots SET settled_at=at+3*60000 WHERE ordinal=3',
-    )
-    .run();
   await prepareProtectedStability(db, request);
   expect(
     await db

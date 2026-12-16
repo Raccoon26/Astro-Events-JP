@@ -194,19 +194,28 @@ export async function acquireTrialResponse(
   if (!(await reserveRequest())) throw new CollectionError('budget-exhausted');
   requestSignal.throwIfAborted();
   const url = origin + path;
-  const response = await io.fetch(
-    new Request(url, {
-      method: 'GET',
-      redirect: 'manual',
-      cache: 'no-store',
-      signal: requestSignal,
-      headers: {
-        'User-Agent': USER_AGENT,
-        'Accept-Encoding': 'identity',
-        Accept: path === '/robots.txt' ? 'text/plain' : 'application/rss+xml',
-      },
-    }),
-  );
+  const request = new Request(url, {
+    method: 'GET',
+    redirect: 'manual',
+    cache: 'no-store',
+    signal: requestSignal,
+    headers: {
+      'User-Agent': USER_AGENT,
+      'Accept-Encoding': 'identity',
+      Accept: path === '/robots.txt' ? 'text/plain' : 'application/rss+xml',
+    },
+  });
+  let response: Response;
+  try {
+    response = await io.fetch(request);
+  } catch (error) {
+    if (requestSignal.aborted) {
+      if (!signal.aborted) throw new CollectionError('timeout');
+      throw new CollectionError('aborted');
+    }
+    if (error instanceof TypeError) throw new CollectionError('network-error');
+    throw error;
+  }
   try {
     if (
       response.redirected ||

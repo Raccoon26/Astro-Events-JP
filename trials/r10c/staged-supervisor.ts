@@ -3,6 +3,11 @@ import type { TrialQueueEnv } from '../../src/unattended/trial-queue-scheduler';
 import type { AccountProfile } from './account-meter';
 import { type AccountReading, stopCampaign } from './campaign';
 import type { InvocationVersions } from './invocations';
+import {
+  DeferredSlot,
+  recordDeferral,
+  transientCollectionResult,
+} from './slot-recovery';
 import { structuralOffsets, trialMinuteMs, trialStartDelayMs } from './timing';
 import type {
   StructuralPhase,
@@ -374,7 +379,13 @@ export async function superviseStagedTick(
     ? 'r10c_closeout_probe_ticks'
     : tables.ticks;
   const { results } = await input.db
-    .prepare(`SELECT t.at,t.slot,t.phase,c.expires_at,c.stopped,c.stopped_at,c.closeout_at
+    .prepare(`SELECT t.at,t.slot,t.phase,c.expires_at,c.stopped,c.stopped_at,c.closeout_at${
+      input.readStructural && !input.meterProbe
+        ? `,
+      EXISTS(SELECT 1 FROM r10c_supervisor_meter m WHERE m.slot=t.slot AND m.generation=c.opens_at
+        AND m.profile_payload GLOB 'deferred:*') AS deferred`
+        : ''
+    }
     FROM ${controlTable} c JOIN ${tickTable} t
     ON t.at BETWEEN ?1 AND ?2 AND t.cron=?3 WHERE c.id=1 AND c.opens_at=?4 LIMIT 2`)
     .bind(reported - trialStartDelayMs, reported, event.cron, generation)
@@ -393,6 +404,7 @@ export async function superviseStagedTick(
       stopped: number;
       stopped_at: number | null;
       closeout_at: number | null;
+      deferred?: number;
     }>();
   const tick = results[0];
   if (results.length !== 1 || !tick || now - tick.at > trialStartDelayMs)
@@ -432,6 +444,7 @@ export async function superviseStagedTick(
     await stopCampaign(input.db, clock(), generation);
     return 'stopped';
   }
+  if (tick.deferred) return 'deferred';
   try {
     if (input.readStructural && Object.hasOwn(structuralOffsets, tick.phase)) {
       const phase = tick.phase as StructuralPhase;
@@ -535,6 +548,12 @@ export async function superviseStagedTick(
         final: number;
       };
     const { settleFromAnalytics } = await import('./invocations');
+    if (input.readStructural) {
+      if (result === null)
+        throw new DeferredSlot('metrics', 'COLLECTION_RESULT_UNAVAILABLE');
+      if (transientCollectionResult(result))
+        throw new DeferredSlot('network', 'COLLECTION_TEMPORARY_FAILURE');
+    }
     if (
       completedAt === null ||
       result !== 'signed-quarantine' ||
@@ -553,6 +572,7 @@ export async function superviseStagedTick(
             claimedAt,
             final: final === 1,
             deadline: at + trialStartDelayMs,
+            recoverable: Boolean(input.readStructural),
           },
         },
         input.versions[variant],
@@ -562,7 +582,23 @@ export async function superviseStagedTick(
     )
       throw Error('SETTLEMENT_UNAVAILABLE');
     return 'settled';
-  } catch {
+  } catch (error) {
+    if (
+      input.readStructural &&
+      !input.meterProbe &&
+      error instanceof DeferredSlot
+    ) {
+      if (
+        !(await recordDeferral(
+          input.db,
+          generation,
+          tick.slot,
+          clock(),
+          error.reason,
+        ))
+      )
+        return 'deferred';
+    }
     if (input.meterProbe) {
       await input.db
         .prepare(`UPDATE ${tables.control} SET stopped=1, stopped_at=?

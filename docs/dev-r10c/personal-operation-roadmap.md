@@ -49,7 +49,7 @@ Cloudflare Free에서 PC를 끈 상태로 천문 행사·천문학 정보를 수
 
 ## 운영 및 출시 승인
 
-R10C는 개인용 Pilot과 후속 30회 안정성, 공식 호출 CPU 10ms, Free 보호, 필수 staging 스키마·API·서명·lease·Outbox·권리·복구를 우선 검증한다. 장기 P99 8ms는 성능 연구에서 추적한다. [개인용 운영 검증 기준](personal-operation-acceptance.md) staging migration·롤백 및 PR #53 최종 병합은 각각 별도 승인이다. R10D는 R10C 완료 후 착수 승인을 받은 시점에 시작하며, 실제 공식 출처·Telegram·Private Reports는 정해진 소수·횟수·시간을 각각 승인한 뒤 실증한다. Profile A 정책과 Profile B의 DNS/TCP 피어 결속 한계를 보존한다. Profile B 적용 확대에는 보안 근거, 위험, 대안 및 별도 승인이 필요하다.
+R10C는 공식 호출 CPU 10ms, Free 보호, staging 스키마·API·서명·lease·Outbox·권리·복구와 필수 CI를 검증한다. 제한 운영 범위의 전송 보안 승인을 받고 필수 안전 조건을 충족하면, 연속 성공 3회 및 후속 안정성 30회를 제한 운영과 병행할 수 있다. R10D의 로컬 준비는 병행한다. staging migration·롤백, PR 병합, Profile B의 잔존 위험 수용, 실제 공식 출처 수집, Telegram·Private Reports 실발송 및 Production 활성화는 각각 명시적으로 승인한다. [개인용 제한 운영 기준](limited-operation.md)
 
 R10D-OPS는 승인된 초기 출처 및 사용자의 제한 수신, 이미지 권리·정정·외부 전송 멱등성, 계정 총 무료 사용량·CPU·저장 검증, 비상 중지·권리 철회·복구 및 PC 종료 상태 장기 실행 증거로 판단한다. 실제 활성화는 별도 Production 승인 후다. 이후 발견 속도·출처 커버리지·이미지 링크 품질·Telegram/초안 품질, 비용 및 장애 대응을 앱 확장에 앞서 개선한다.
 

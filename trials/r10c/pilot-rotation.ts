@@ -4,7 +4,6 @@ import {
   usageReceiptSchema,
 } from './campaign';
 import { scheduleSeed } from './staged-schedule';
-import { trialCollectionMs } from './timing';
 
 // Child tables precede their parents so the reset preserves all foreign keys.
 // The evidence stores named columns, including the full signed and raw payloads.
@@ -139,7 +138,7 @@ export async function rotateProtectedPilot(
   );
 }
 
-/** Install the first stability window only after three signed, settled Pilot slots. */
+/** Prepare an isolated stability window from the verified, closed attempt ledger. */
 export async function prepareProtectedStability(
   db: D1Database,
   plan: StabilityRotation,
@@ -234,29 +233,13 @@ async function rotateClosedPilot(
       AND ((c.stopped_at>=c.opens_at AND c.expires_at<=?1) OR (c.stopped_at<c.opens_at AND claimed=0))
       AND EXISTS(SELECT 1 FROM r10br2_control WHERE id=1 AND stopped=1)
       AND ${tableBounds} AND former + claimed=CAST(?5 AS INTEGER)
-      ${
-        stability
-          ? `AND claimed=3 AND settled=3 AND c.expires_at<=?1
-        AND (SELECT count(*) FROM ${slots} s JOIN r10br4_result r ON r.slot=s.at
-          JOIN r10br4_quarantine q ON q.capture_id=r.capture_id
-          WHERE s.variant='r10c' AND s.build=?6 AND s.claimed_at IS NOT NULL AND s.settled_at IS NOT NULL
-          AND r.result='signed-quarantine' AND r.completed_at BETWEEN s.claimed_at AND s.claimed_at+${trialCollectionMs})=3`
-          : ''
-      }
       THEN c.opens_at END,
       ?1, former + claimed, claimed, settled
     FROM (SELECT (${formerCount}) AS former,
       (SELECT count(*) FROM (SELECT 1 FROM ${slots} WHERE claimed_at IS NOT NULL LIMIT 4)) AS claimed,
       (SELECT count(*) FROM (SELECT 1 FROM ${slots} WHERE settled_at IS NOT NULL LIMIT 4)) AS settled)
     LEFT JOIN ${control} c ON c.id=1`)
-    .bind(
-      next.opensAt,
-      opensAt,
-      stoppedAt,
-      verifiedAt,
-      pilotAttempts,
-      ...(stability ? [next.builds.r10c] : []),
-    );
+    .bind(next.opensAt, opensAt, stoppedAt, verifiedAt, pilotAttempts);
 
   const bootstrap = legacy ? await bootstrapPilotHistory(db, opensAt) : null;
   // A post-upgrade schedule is sealed atomically with its receipt layout.

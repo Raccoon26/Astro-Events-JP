@@ -3,6 +3,7 @@ import {
   type SettlementFence,
   settleCampaignSlot,
 } from './campaign';
+import { DeferredSlot } from './slot-recovery';
 import { trialCollectionMs, trialStartDelayMs } from './timing';
 
 const roster = [
@@ -112,10 +113,14 @@ export async function verifyControlInvocation(
   version: string,
   scheduledAt: number,
   recordedAt: number,
+  recoverable = false,
 ) {
-  return verifyControlInvocations(analytics, version, [
-    [scheduledAt, recordedAt],
-  ]);
+  return verifyControlInvocations(
+    analytics,
+    version,
+    [[scheduledAt, recordedAt]],
+    recoverable,
+  );
 }
 
 /** The window includes only the fenced ticks that precede a single slot. */
@@ -123,6 +128,7 @@ export async function verifyControlInvocations(
   analytics: Pick<AnalyticsSQLBinding, 'query'>,
   version: string,
   ticks: readonly (readonly [number, number])[],
+  recoverable = false,
 ) {
   if (
     ticks.length < 1 ||
@@ -138,22 +144,47 @@ export async function verifyControlInvocations(
     !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(version)
   )
     return false;
-  const result = await analytics.query<Row>({
-    query: `SELECT timestamp,scriptName,scriptVersion,invocationType,status,
+  let result: AnalyticsSQLResult<Row>;
+  try {
+    result = await analytics.query<Row>({
+      query: `SELECT timestamp,scriptName,scriptVersion,invocationType,status,
       cpuTimeUs,startupCpuTimeUs,sampleInterval FROM events.workersInvocations
       WHERE timestamp >= $start AND timestamp < $end
       AND scriptName='astro-r10br2-trial' AND invocationType='cron'
       ORDER BY timestamp LIMIT ${ticks.length + 1}`,
-    params: {
-      start: new Date(ticks[0]![0]).toISOString(),
-      end: new Date(
-        ticks[ticks.length - 1]![0] + trialStartDelayMs + 1000,
-      ).toISOString(),
-    },
-  });
+      params: {
+        start: new Date(ticks[0]![0]).toISOString(),
+        end: new Date(
+          ticks[ticks.length - 1]![0] + trialStartDelayMs + 1000,
+        ).toISOString(),
+      },
+    });
+  } catch (error) {
+    if (recoverable)
+      throw new DeferredSlot('metrics', 'INVOCATION_EVIDENCE_UNAVAILABLE');
+    throw error;
+  }
+  if (
+    recoverable &&
+    Array.isArray(result?.data) &&
+    result.rows === result.data.length &&
+    result.rows < ticks.length
+  ) {
+    if (
+      !result.data.every(
+        (row) =>
+          row.scriptVersion === version &&
+          row.scriptName === 'astro-r10br2-trial' &&
+          row.invocationType === 'cron' &&
+          row.sampleInterval === 1,
+      )
+    )
+      return false;
+    throw new DeferredSlot('metrics', 'INVOCATION_EVIDENCE_UNAVAILABLE');
+  }
   if (result?.rows !== ticks.length || result.data?.length !== ticks.length)
     return false;
-  return ticks.every(([scheduledAt, recordedAt], index) => {
+  const exact = ticks.every(([scheduledAt, recordedAt], index) => {
     const row = result.data[index];
     if (!row) return false;
     const at = unixSecond(row.timestamp);
@@ -163,13 +194,22 @@ export async function verifyControlInvocations(
       row.scriptName === 'astro-r10br2-trial' &&
       row.scriptVersion === version &&
       row.invocationType === 'cron' &&
-      row.status === 'success' &&
       row.sampleInterval === 1 &&
       metric(row.startupCpuTimeUs) &&
-      metric(row.cpuTimeUs) &&
-      row.cpuTimeUs <= 10_000
+      metric(row.cpuTimeUs)
     );
   });
+  if (!exact) return false;
+  if (
+    recoverable &&
+    result.data.some(
+      (row) => row.cpuTimeUs > 10_000 || row.status === 'exceededCpu',
+    )
+  )
+    throw new DeferredSlot('cpu', 'INVOCATION_CPU_LIMIT');
+  return result.data.every(
+    (row) => row.status === 'success' && row.cpuTimeUs <= 10_000,
+  );
 }
 
 /** The caller supplies timestamps and build from the verified trial D1 receipt. */
@@ -212,8 +252,17 @@ export async function settleFromAnalytics(
       },
     });
   } catch {
+    if (receipt.fence?.recoverable)
+      throw new DeferredSlot('metrics', 'SETTLEMENT_EVIDENCE_UNAVAILABLE');
     return false;
   }
+  if (
+    receipt.fence?.recoverable &&
+    Array.isArray(result?.data) &&
+    result.rows === result.data.length &&
+    result.rows < 7
+  )
+    throw new DeferredSlot('metrics', 'SETTLEMENT_EVIDENCE_UNAVAILABLE');
   if (result?.rows !== 7 || !Array.isArray(result.data)) return false;
   const invocations = officialInvocations(
     result.data,
@@ -223,8 +272,18 @@ export async function settleFromAnalytics(
     scheduledAt,
   );
   if (!invocations) return false;
+  if (
+    receipt.fence?.recoverable &&
+    (invocations.some((row) => row.cpuUs > 10_000) ||
+      result.data.some((row) => row.status === 'exceededCpu'))
+  )
+    throw new DeferredSlot('cpu', 'COLLECTION_CPU_LIMIT');
   const at = settlementClock?.() ?? now;
-  if (receipt.fence && (at < now || at > receipt.fence.deadline)) return false;
+  if (receipt.fence && (at < now || at > receipt.fence.deadline)) {
+    if (receipt.fence.recoverable && at >= now)
+      throw new DeferredSlot('metrics', 'SETTLEMENT_EXPIRED');
+    return false;
+  }
   return settleCampaignSlot(db, at, {
     scheduledAt,
     build,

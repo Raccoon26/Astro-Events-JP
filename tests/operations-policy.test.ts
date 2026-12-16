@@ -41,7 +41,6 @@ describe('DEV-09 schedule and Free admission', () => {
   it.each([
     null,
     { ...sample, telemetry: null },
-    { ...sample, cpuP99Ms: null },
     { ...sample, reads: NaN },
     { ...sample, checkedAt: '2026-12-01T14:44:59Z' },
     { ...sample, checkedAt: '2026-12-01T15:00:01Z' },
@@ -84,13 +83,11 @@ describe('DEV-09 schedule and Free admission', () => {
       code: 'project-storage',
     });
   });
-  it('does not infer CPU from elapsed time or reset subrequest use between functions', () => {
-    expect(
-      assess({ ...sample, cpuP99Ms: 10 }, ZERO, STRUCTURAL, now, true),
-    ).toMatchObject({ allowed: false, code: 'cpu-budget' });
-    expect(
-      assess({ ...sample, cpuP99Ms: 8 }, ZERO, STRUCTURAL, now),
-    ).toMatchObject({ allowed: false, code: 'cpu-budget' });
+  it('uses historical CPU as telemetry and keeps the provider subrequest limit', () => {
+    for (const cpuP99Ms of [null, 8, 10])
+      expect(
+        assess({ ...sample, cpuP99Ms }, ZERO, STRUCTURAL, now),
+      ).toMatchObject({ allowed: true });
     expect(
       assess(sample, ZERO, { ...STRUCTURAL, subrequests: 51 }, now),
     ).toMatchObject({ allowed: false, code: 'platform-limit' });

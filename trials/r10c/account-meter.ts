@@ -1,6 +1,7 @@
 import planEvidence from '../../data/cloudflare-plan-evidence.json';
 import type { AccountReading } from './campaign';
 import { isWorkerRoster, maxMeteredWorkers } from './cron-roster';
+import { DeferredSlot } from './slot-recovery';
 
 const root = `https://api.cloudflare.com/client/v4/accounts/${planEvidence.accountId}`;
 const queryWindow = ' WHERE timestamp >= $start AND timestamp < $end';
@@ -27,7 +28,7 @@ function requireValue(condition: unknown, stage: string): asserts condition {
 }
 
 async function get<T>(path: string, token: string, fetcher: typeof fetch) {
-  const response = await fetcher(root + path, {
+  const response = await providerFetch(fetcher, root + path, {
     redirect: 'manual',
     signal: AbortSignal.timeout(4_000),
     headers: { Authorization: `Bearer ${token}` },
@@ -45,15 +46,50 @@ async function get<T>(path: string, token: string, fetcher: typeof fetch) {
   return envelope.result;
 }
 
+async function providerFetch(
+  fetcher: typeof fetch,
+  url: string,
+  init: RequestInit,
+) {
+  let response: Response;
+  try {
+    response = await fetcher(url, init);
+  } catch (error) {
+    if (
+      error instanceof TypeError ||
+      (error instanceof DOMException &&
+        ['TimeoutError', 'AbortError'].includes(error.name))
+    )
+      throw new DeferredSlot('network', 'provider-network');
+    throw error;
+  }
+  if (response.status === 401 || response.status === 403)
+    throw new DeferredSlot('auth', 'control-http');
+  if ([408, 429, 500, 502, 503, 504].includes(response.status))
+    throw new DeferredSlot('network', 'control-http');
+  return response;
+}
+
+async function meterQuery<T extends Record<string, unknown>>(
+  env: MeterEnv,
+  query: string,
+  params: Params,
+) {
+  try {
+    return await env.ANALYTICS_SQL.query<T>({ query, params });
+  } catch {
+    throw new DeferredSlot('metrics', 'provider-analytics');
+  }
+}
+
 async function one<T extends Record<string, unknown>>(
   env: MeterEnv,
   text: string,
   params: Params,
 ) {
-  const result = await env.ANALYTICS_SQL.query<T>({
-    query: text + queryWindow,
-    params,
-  });
+  const result = await meterQuery<T>(env, text + queryWindow, params);
+  if (result?.rows === 0 && result.data?.length === 0)
+    throw new DeferredSlot('metrics', 'aggregate-missing');
   requireValue(
     result.rows === 1 && result.data?.length === 1,
     'aggregate-shape',
@@ -116,6 +152,8 @@ function storageFor(
   scope: Scope,
   includeAge: boolean,
 ) {
+  if (Array.isArray(rows) && !rows.length)
+    throw new DeferredSlot('storage', 'storage-coverage');
   requireValue(
     Array.isArray(rows) && rows.length > 0 && rows.length < 120,
     'storage-coverage',
@@ -141,6 +179,8 @@ function storageFor(
     }
   }
   const trialDbBytes = seen.get(scope.db);
+  if (seen.size < scope.dbCount)
+    throw new DeferredSlot('storage', 'storage-inventory');
   requireValue(
     seen.size === scope.dbCount && trialDbBytes !== undefined,
     'storage-inventory',
@@ -248,10 +288,9 @@ export async function readTrialRoster(
 }
 
 function assertFreshProfile(measuredAt: number, now: number) {
-  requireValue(
-    now - measuredAt < 12_000 && utcDay(measuredAt) === utcDay(now),
-    'stale-meter',
-  );
+  requireValue(now >= measuredAt, 'meter-clock');
+  if (now - measuredAt >= 12_000 || utcDay(measuredAt) !== utcDay(now))
+    throw new DeferredSlot('metrics', 'stale-meter');
 }
 
 export async function readTrialPlan(
@@ -304,20 +343,24 @@ export function conservativeD1(
 }
 
 async function dashboardD1(day: string, token: string, fetcher: typeof fetch) {
-  const res = await fetcher('https://api.cloudflare.com/client/v4/graphql', {
-    method: 'POST',
-    redirect: 'manual',
-    signal: AbortSignal.timeout(4_000),
-    headers: {
-      Authorization: `Bearer ${token}`,
-      'Content-Type': 'application/json',
+  const res = await providerFetch(
+    fetcher,
+    'https://api.cloudflare.com/client/v4/graphql',
+    {
+      method: 'POST',
+      redirect: 'manual',
+      signal: AbortSignal.timeout(4_000),
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        query:
+          'query($account:string!,$day:Date!){viewer{accounts(filter:{accountTag:$account}){d1AnalyticsAdaptiveGroups(limit:2,filter:{date_geq:$day,date_leq:$day}){dimensions{date}sum{rowsRead rowsWritten}}}}}',
+        variables: { account: planEvidence.accountId, day },
+      }),
     },
-    body: JSON.stringify({
-      query:
-        'query($account:string!,$day:Date!){viewer{accounts(filter:{accountTag:$account}){d1AnalyticsAdaptiveGroups(limit:2,filter:{date_geq:$day,date_leq:$day}){dimensions{date}sum{rowsRead rowsWritten}}}}}',
-      variables: { account: planEvidence.accountId, day },
-    }),
-  });
+  );
   requireValue(res.status === 200 && !res.redirected, 'd1-dashboard-http');
   const result = await res.json<{
     errors?: unknown[];
@@ -334,6 +377,8 @@ async function dashboardD1(day: string, token: string, fetcher: typeof fetch) {
   }>();
   const accounts = result.data?.viewer?.accounts;
   const entries = accounts?.[0]?.d1AnalyticsAdaptiveGroups;
+  if (!result.errors?.length && accounts?.length === 1 && entries?.length === 0)
+    throw new DeferredSlot('metrics', 'd1-dashboard-unavailable');
   requireValue(
     !result.errors?.length &&
       accounts?.length === 1 &&
@@ -460,16 +505,16 @@ export async function readTrialUsagePart<K extends keyof UsageParts>(
         };
       }
       case 'storage': {
-        const storage = await env.ANALYTICS_SQL.query<StorageRow>({
-          query:
-            'SELECT databaseId,databaseSizeBytes,timestamp,sampleInterval FROM states.d1Storage' +
+        const storage = await meterQuery<StorageRow>(
+          env,
+          'SELECT databaseId,databaseSizeBytes,timestamp,sampleInterval FROM states.d1Storage' +
             queryWindow +
             ' ORDER BY timestamp DESC LIMIT 120',
-          params: {
+          {
             start: new Date(measuredAt - storageLookback).toISOString(),
             end,
           },
-        });
+        );
         requireValue(storage.rows === storage.data?.length, 'storage-count');
         return {
           measuredAt,
@@ -481,12 +526,7 @@ export async function readTrialUsagePart<K extends keyof UsageParts>(
     }
   })();
   const completedAt = clock();
-  requireValue(
-    completedAt >= measuredAt &&
-      completedAt - measuredAt < 12_000 &&
-      day === utcDay(completedAt),
-    'stale-meter',
-  );
+  assertFreshProfile(measuredAt, completedAt);
   return reading as UsageParts[K];
 }
 

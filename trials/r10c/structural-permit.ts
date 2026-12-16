@@ -5,7 +5,12 @@ import {
   verifyControlInvocation,
   verifyControlInvocations,
 } from './invocations';
-import { controlTickMs, trialStartDelayMs } from './timing';
+import {
+  DeferredSlot,
+  recordDeferral,
+  transientCollectionResult,
+} from './slot-recovery';
+import { controlTickMs, trialCollectionMs, trialStartDelayMs } from './timing';
 import {
   combineStructuralEvidence,
   type StructuralPhase,
@@ -34,23 +39,36 @@ export async function verifyStructuralPermit({
   clock,
 }: Context) {
   const now = clock();
-  const [started, usage] = await db.batch([
+  const [started, usage, prior] = await db.batch([
     db
       .prepare(`INSERT OR IGNORE INTO r10c_supervisor_meter(slot,generation,account,started_at)
       SELECT s.at,c.opens_at,?4,?2 FROM r10c_campaign_control c JOIN r10c_campaign_slots s ON s.at=?3
       WHERE ${active} AND s.claimed_at IS NULL AND s.supervised_at IS NULL
-      RETURNING (SELECT at FROM r10c_campaign_slots WHERE ordinal=(SELECT ordinal-1 FROM r10c_campaign_slots WHERE at=?3)) AS previous_at,
-        (SELECT settled_at FROM r10c_campaign_slots WHERE ordinal=(SELECT ordinal-1 FROM r10c_campaign_slots WHERE at=?3)) AS previous_settled`)
+      RETURNING slot`)
       .bind(generation, now, slot, account),
     db
       .prepare(`SELECT phase,started_at,recorded_at,payload FROM r10c_supervisor_usage
       WHERE slot=?1 AND generation=?2 AND account=?3 AND recorded_at IS NOT NULL LIMIT 10`)
       .bind(slot, generation, account),
+    db
+      .prepare(`SELECT p.at,p.claimed_at,p.settled_at,m.profile_payload AS deferred,r.result,q.capture_id
+        FROM r10c_campaign_slots p LEFT JOIN r10c_supervisor_meter m ON m.slot=p.at AND m.generation=?2 AND m.account=?3
+        LEFT JOIN r10br4_result r ON r.slot=p.at LEFT JOIN r10br4_quarantine q ON q.capture_id=r.capture_id
+        WHERE p.ordinal<(SELECT ordinal FROM r10c_campaign_slots WHERE at=?1) AND p.claimed_at IS NOT NULL
+        ORDER BY p.ordinal DESC LIMIT 1`)
+      .bind(slot, generation, account),
   ]);
-  const previous = started?.results[0] as
-    | { previous_at: number | null; previous_settled: number | null }
+  if (!started?.results.length) return false;
+  const previous = prior?.results[0] as
+    | {
+        at: number;
+        claimed_at: number;
+        settled_at: number | null;
+        deferred: string | null;
+        result: string | null;
+        capture_id: string | null;
+      }
     | undefined;
-  if (!previous) return false;
   const { reading, ticks, oldestAt } = combineStructuralEvidence(
     (usage?.results ?? []) as {
       phase: StructuralPhase;
@@ -60,25 +78,53 @@ export async function verifyStructuralPermit({
     }[],
     slot,
   );
-  const [valid, predecessor] = await Promise.all([
-    verifyControlInvocations(analytics, version, ticks),
-    previous.previous_at === null ||
-      (previous.previous_settled !== null &&
-        verifyControlInvocation(
-          analytics,
-          version,
-          previous.previous_at + controlTickMs,
-          previous.previous_settled,
-        )),
-  ]);
+  if (previous) {
+    if (now < previous.claimed_at + trialCollectionMs)
+      throw new DeferredSlot('metrics', 'PREVIOUS_LEASE_ACTIVE');
+    if (previous.result === 'signed-quarantine' && !previous.capture_id)
+      throw Error('QUARANTINE_INTEGRITY');
+    if (
+      previous.result &&
+      previous.result !== 'signed-quarantine' &&
+      !transientCollectionResult(previous.result)
+    )
+      throw Error('PREVIOUS_COLLECTION_UNSAFE');
+    if (!previous.deferred && previous.settled_at !== null) {
+      try {
+        if (
+          !(await verifyControlInvocation(
+            analytics,
+            version,
+            previous.at + controlTickMs,
+            previous.settled_at,
+            true,
+          ))
+        )
+          throw Error('PREVIOUS_SETTLEMENT_EVIDENCE_INVALID');
+      } catch (error) {
+        if (!(error instanceof DeferredSlot)) throw error;
+        await recordDeferral(
+          db,
+          generation,
+          previous.at,
+          clock(),
+          error.reason,
+        );
+      }
+    } else if (!previous.deferred) {
+      // The old read-only collection lease has expired. Preserve its used
+      // reservation and any quarantine. The new slot uses its own approval.
+      await recordDeferral(db, generation, previous.at, clock(), 'metrics');
+    }
+  }
+  const valid = await verifyControlInvocations(analytics, version, ticks, true);
   const verifiedAt = clock();
+  if (!valid) throw Error('STRUCTURAL_EVIDENCE_INVALID');
   if (
-    !valid ||
-    !predecessor ||
     verifiedAt >= slot ||
     verifiedAt - (slot - controlTickMs) > trialStartDelayMs
   )
-    throw Error('STRUCTURAL_EVIDENCE_UNAVAILABLE');
+    throw new DeferredSlot('metrics', 'STRUCTURAL_EVIDENCE_EXPIRED');
   const result = await db
     .prepare(`UPDATE r10c_supervisor_meter SET recorded_at=?2,payload=?5
     WHERE slot=?3 AND generation=?1 AND account=?4 AND started_at=?6 AND recorded_at IS NULL
@@ -115,6 +161,8 @@ export async function claimStructuralPermit(
       claimed_at: number | null;
     }>();
   if (permit?.claimed_at != null) return false;
+  if (!permit?.payload && permit?.recorded_at == null)
+    throw new DeferredSlot('metrics', 'STRUCTURAL_PERMIT_UNAVAILABLE');
   const scheduled = slot - controlTickMs;
   if (
     !permit?.payload ||
@@ -128,6 +176,7 @@ export async function claimStructuralPermit(
       version,
       scheduled,
       permit.started_at,
+      true,
     ))
   )
     throw Error('STRUCTURAL_PERMIT_UNAVAILABLE');
@@ -142,7 +191,7 @@ export async function claimStructuralPermit(
     oldestAt > latest ||
     latest - oldestAt > 20 * 60_000
   )
-    throw Error('STRUCTURAL_STORAGE_EXPIRED');
+    throw new DeferredSlot('storage', 'STRUCTURAL_STORAGE_EXPIRED');
   const { dispatchProtectedSlot } = await import('./dispatch');
   return dispatchProtectedSlot(db, queue, slot, reading, clock, {
     generation,

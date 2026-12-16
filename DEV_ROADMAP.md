@@ -73,3 +73,7 @@ DEV-10R-A는 승인형 Windows 대안을 마련했다. DEV-10R-B와 원격 egres
 # Cloudflare account
 
 All current and future Astro-Events-JP stages target account `1514f5aa90cda572796a699965567bee` on Workers Free. Remote commands require a matching configuration, credential scope and resource manifest. Development on R10D can proceed locally on its own branch while R10C is pending. Live sources, Telegram, migrations and deployment retain their separate approvals.
+
+## 개인용 제한 운영
+
+우선 목표는 Cloudflare Free에서 PC와 독립적으로 천문 정보를 수집해 이미지 출처·권리 및 일본어 문장과 함께 Telegram으로 전달하는 서비스다. 안전성과 필수 CI, 실제 대상의 전송 보안 승인을 초기 제한 운영의 진입 조건으로 둔다. 연속 성공 3회와 안정성 30회는 제한 운영과 병행할 수 있다. 공식 CPU 기준은 호출당 10ms다. 제한 대상, 운영 복구와 남은 승인 범위는 [개인용 제한 운영 계획](docs/dev-r10c/limited-operation.md)에 기록한다.

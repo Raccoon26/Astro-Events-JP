@@ -24,12 +24,13 @@ import {
   superviseProtectedPilot,
   wakeProtectedTrial,
 } from '../trials/r10c/protected-wake';
+import { DeferredSlot } from '../trials/r10c/slot-recovery';
 import {
   installSchedule,
   supervisorTicks,
 } from '../trials/r10c/staged-schedule';
 import { superviseStagedTick } from '../trials/r10c/staged-supervisor';
-import { resolveTrialTick } from '../trials/r10c/timing';
+import { resolveTrialTick, structuralOffsets } from '../trials/r10c/timing';
 
 const start = Date.parse('2026-12-11T00:00:00Z');
 const slots = [0, 1, 2].map((i) => ({
@@ -579,6 +580,7 @@ async function staged({
   meterProbe = false,
   duringControlQuery,
   rosterChanged = false,
+  beforeReading,
 } = {}) {
   const h = await harness();
   const stagedSlots = (
@@ -665,6 +667,7 @@ async function staged({
     measuredAt: time,
   }));
   const readStructural = vi.fn(async (phase) => {
+    beforeReading?.(phase, time);
     if (phase === 'plan') return { measuredAt: time, plan: 'free' };
     if (phase === 'roster' || phase === 'roster-check')
       return {
@@ -780,7 +783,10 @@ it.each([
       if (mode === 'missing-cron' && min === 3) continue;
       expect(await s.run(start + min * 60_000)).toBe('metered');
     }
-    expect(await s.run(verification)).toBe(missing ? 'stopped' : 'verified');
+    const transient = mode === 'missing-cron' || mode === 'high-verifier-cpu';
+    expect(await s.run(verification)).toBe(
+      mode === 'missing-cron' ? 'deferred' : missing ? 'stopped' : 'verified',
+    );
     expect(s.h.pending).toHaveLength(0);
     const [slot] = s.stagedSlots;
     if (mode === 'complete') {
@@ -801,10 +807,85 @@ it.each([
       expect(await s.run(slot + 180_000)).toBe('settled');
     } else {
       expect(await stopped('r10br2_control')).toBe(1);
+      expect(await stopped('r10c_campaign_control')).toBe(transient ? 0 : 1);
     }
   },
   15_000,
 );
+
+it('defers a missing storage sample, rejects re-entry, then collects at the next prepared slot', async () => {
+  const s = await staged({
+    split: 'structural',
+    beforeReading(phase, at) {
+      if (phase === 'storage' && at === start + 24 * 60_000)
+        throw new DeferredSlot('storage', 'storage-coverage');
+    },
+  });
+  const [first, second] = s.stagedSlots;
+  const meter = async (slot) => {
+    for (const min of [30, 27, 24, 21, 18, 15, 12, 9, 6])
+      await s.run(slot - min * 60_000);
+  };
+  await meter(first);
+  expect(await s.run(first - 6 * 60_000)).toBe('deferred');
+  expect(await s.run(first)).toBe('deferred');
+  expect(s.h.pending).toHaveLength(0);
+  await meter(second);
+  expect(await s.run(second - 3 * 60_000)).toBe('verified');
+  expect(await s.run(second)).toBe('claimed');
+  expect(s.h.pending).toHaveLength(1);
+  expect(await stopped('r10c_campaign_control')).toBe(0);
+  expect(
+    await db
+      .prepare('SELECT profile_payload FROM r10c_supervisor_meter WHERE slot=?')
+      .bind(first)
+      .first('profile_payload'),
+  ).toBe('deferred:storage');
+}, 15_000);
+
+it('stops after authentication is rejected on consecutive prepared slots', async () => {
+  const s = await staged({
+    split: 'structural',
+    beforeReading() {
+      throw new DeferredSlot('auth', 'control-http');
+    },
+  });
+  expect(await s.run(start)).toBe('deferred');
+  expect(await s.run(start + 3 * 60_000)).toBe('deferred');
+  expect(await stopped('r10c_campaign_control')).toBe(0);
+  expect(await s.run(start + 36 * 60_000)).toBe('stopped');
+  expect(await stopped('r10c_campaign_control')).toBe(1);
+  expect(s.h.pending).toHaveLength(0);
+});
+
+it('keeps a consumed reservation and ignores its late Queue work after recovering from an expired collection', async () => {
+  const s = await staged({ split: 'structural' });
+  const [first, second] = s.stagedSlots;
+  async function admit(slot) {
+    for (const offset of Object.values(structuralOffsets))
+      expect(await s.run(slot - offset)).toBe('metered');
+    expect(await s.run(slot - 180_000)).toBe('verified');
+    expect(await s.run(slot)).toBe('claimed');
+  }
+  await admit(first);
+  const stale = s.h.pending.shift();
+  expect(await s.run(first + 180_000)).toBe('deferred');
+  await admit(second);
+  await s.h.deliver(stale);
+  expect(s.h.pending).toHaveLength(1);
+  expect(
+    await db
+      .prepare('SELECT claimed_at FROM r10c_campaign_slots WHERE at=?')
+      .bind(first)
+      .first('claimed_at'),
+  ).toBe(first);
+  expect(
+    await db
+      .prepare('SELECT count(*) AS n FROM r10br4_result WHERE slot=?')
+      .bind(first)
+      .first('n'),
+  ).toBe(0);
+}, 15_000);
 
 it.each(['complete', 'missing', 'storage-cpu', 'd1-cpu'])(
   'joins four independent usage receipts before admitting a slot (%s)',
