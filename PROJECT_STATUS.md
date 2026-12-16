@@ -1,6 +1,6 @@
 # 최초 실사용 연결 준비
 
-PR #55에 최초 NASA 두 요청과 본인 채팅의 기사 복사 1건을 제어하는 로컬 전송 경계 및 staging 원장 DDL을 준비했다. 기존 Wrangler 읽기는 인증 오류 `10000`으로 종료했다. 원격 D1 마이그레이션 원장 및 북마크, 운영 DB·계정 계측 바인딩과 각 실사용 승인을 확인할 때까지 진단 모드를 유지한다. [최초 실사용 승인 명세](docs/dev-r10d/limited-operation-integration.md#최초-실사용-승인-명세)
+PR #55에 최초 NASA 두 요청과 본인 채팅의 기사 복사 1건을 제어하는 로컬 전송 경계와 staging 추가형 DDL을 준비했다. 별도 읽기 연결로 staging D1의 `0004`와 Time Travel 북마크를 확인했다. 적용 직전 북마크, 운영 DB·계정 계측 바인딩 및 각 실사용 승인을 확인할 때까지 진단 모드를 유지한다. [최초 실사용 승인 명세](docs/dev-r10d/limited-operation-integration.md#최초-실사용-승인-명세)
 
 # DEV-R10C/R10D 제한 운영 통합
 
