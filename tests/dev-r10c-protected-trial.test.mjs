@@ -755,6 +755,8 @@ it.each([
   'missing-cron',
   'roster-changed',
   'high-verifier-cpu',
+  'stale-storage',
+  'future-storage',
   'permit-changed',
   'stop-during-check',
 ])(
@@ -783,12 +785,23 @@ it.each([
       if (mode === 'missing-cron' && min === 3) continue;
       expect(await s.run(start + min * 60_000)).toBe('metered');
     }
-    const transient = mode === 'missing-cron' || mode === 'high-verifier-cpu';
+    const transient = [
+      'missing-cron',
+      'high-verifier-cpu',
+      'stale-storage',
+    ].includes(mode);
     expect(await s.run(verification)).toBe(
       mode === 'missing-cron' ? 'deferred' : missing ? 'stopped' : 'verified',
     );
     expect(s.h.pending).toHaveLength(0);
     const [slot] = s.stagedSlots;
+    if (mode === 'stale-storage' || mode === 'future-storage')
+      await db
+        .prepare(
+          "UPDATE r10c_supervisor_meter SET payload=json_set(payload, '$.oldestAt', ?) WHERE slot=?",
+        )
+        .bind(mode === 'stale-storage' ? slot - 1_200_001 : slot + 1000, slot)
+        .run();
     if (mode === 'complete') {
       expect((await Promise.all([s.run(slot), s.run(slot)])).sort()).toEqual([
         'claimed',

@@ -186,11 +186,9 @@ export async function claimStructuralPermit(
   };
   // Keep the previous maximum age at claim, in addition to 15 minutes at sampling.
   const latest = clock();
-  if (
-    !Number.isSafeInteger(oldestAt) ||
-    oldestAt > latest ||
-    latest - oldestAt > 20 * 60_000
-  )
+  if (!Number.isSafeInteger(oldestAt) || oldestAt > latest)
+    throw Error('STRUCTURAL_STORAGE_INVALID');
+  if (latest - oldestAt > 20 * 60_000)
     throw new DeferredSlot('storage', 'STRUCTURAL_STORAGE_EXPIRED');
   const { dispatchProtectedSlot } = await import('./dispatch');
   return dispatchProtectedSlot(db, queue, slot, reading, clock, {
