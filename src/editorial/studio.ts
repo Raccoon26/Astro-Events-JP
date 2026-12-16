@@ -344,7 +344,42 @@ export class EditorialStudio {
       at,
     );
   }
-  async current(row: DraftRow) {
+  /** Export X copy only when that channel has its own current approval. */
+  async xCopyForTelegram(draft: DraftRow) {
+    if (
+      draft.channel !== 'telegram' ||
+      draft.purpose === 'withdrawal' ||
+      !(await this.budget())
+    )
+      return null;
+    const { results } = await this.sql(
+      `SELECT * FROM r07_draft
+      WHERE item=? AND revision=? AND epoch=? AND channel='x' AND purpose=?
+        AND state='approved' LIMIT 2`,
+      draft.item,
+      draft.revision,
+      draft.epoch,
+      draft.purpose,
+    ).all<DraftRow>();
+    if (results.length !== 1) return null;
+    const row = results[0];
+    if (!row) return null;
+    const approved = await this.current(row, false);
+    if (
+      !approved?.parts.length ||
+      approved.parts.some(({ text }) => !validateLength(text).valid)
+    )
+      return null;
+    const current = this.fence(row, this.clock());
+    return {
+      parts: approved.parts.map(({ text }) => text),
+      fence: {
+        sql: `(${current.sql}) AND EXISTS(SELECT 1 FROM r07_draft WHERE id=? AND state='approved' AND fingerprint=?)`,
+        args: [...current.args, row.id, row.fingerprint],
+      },
+    };
+  }
+  async current(row: DraftRow, allowXEdit = true) {
     const proposal =
       row.purpose === 'withdrawal'
         ? await this.withdrawal(row.item, row.channel, row.revision)
@@ -360,7 +395,7 @@ export class EditorialStudio {
     )
       return null;
     if (proposal.fingerprint === row.fingerprint) return proposal;
-    if (row.channel !== 'x' || !this.xEditKey) return null;
+    if (!allowXEdit || row.channel !== 'x' || !this.xEditKey) return null;
     const { edit, signature } = JSON.parse(row.body) as {
       edit?: XEdit;
       signature?: string;

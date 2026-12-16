@@ -1,7 +1,12 @@
 import { readFileSync } from 'node:fs';
+import {
+  assertCloudflareAccount,
+  cloudflareAccountId,
+} from './cloudflare-account.mjs';
 import { validateStageSchedules } from './cron-policy.mjs';
 import { assertNoLinks, preflight } from './path-policy.mjs';
 export function getCloudflareToken() {
+  assertCloudflareAccount(cloudflareAccountId);
   if (process.env.CLOUDFLARE_API_TOKEN) return process.env.CLOUDFLARE_API_TOKEN;
   // Avoid `wrangler auth token`: its CLI output could also reach a debug log.
   const state = preflight();
@@ -25,9 +30,33 @@ export function latestDeploymentPath(worker) {
   return `/workers/scripts/${worker}/deployments?page=1&per_page=1`;
 }
 export function cloudflareClient(token, accountId, fetcher = fetch) {
-  if (!/^[a-f0-9]{32}$/.test(accountId))
-    throw new Error('Explicit account ID required');
+  const account = assertCloudflareAccount(accountId);
   return async (method, suffix, body) => {
+    const worker = /^\/workers\/scripts\/([a-z0-9-]+)/.exec(suffix)?.[1];
+    if (
+      worker &&
+      !/^astro-(?:events-jp-(?:staging|production)|r10br2-(?:trial|fixture)|r10br5-processor)$/.test(
+        worker,
+      )
+    )
+      throw Error('CLOUDFLARE_RESOURCE_OUT_OF_SCOPE');
+    const database = /^\/d1\/database\/([a-f0-9-]+)/.exec(suffix)?.[1];
+    if (database) {
+      const resources = JSON.parse(
+        readFileSync(
+          new URL('../cloudflare-resources.json', import.meta.url),
+          'utf8',
+        ),
+      );
+      assertCloudflareAccount(resources.accountId);
+      if (
+        ![
+          resources.staging.databaseId,
+          resources.production.databaseId,
+        ].includes(database)
+      )
+        throw Error('CLOUDFLARE_RESOURCE_OUT_OF_SCOPE');
+    }
     const latestOnly =
       method === 'GET' &&
       /^\/workers\/scripts\/astro-events-jp-(staging|production)\/deployments\?page=1&per_page=1$/.test(
@@ -46,7 +75,8 @@ export function cloudflareClient(token, accountId, fetcher = fetch) {
       !(method === 'PUT' && validateStageSchedules(suffix, body)) &&
       !(
         method === 'POST' &&
-        (suffix === '/d1/database' ||
+        ((suffix === '/d1/database' &&
+          /^astro-events-jp-(?:staging|production)$/.test(body?.name)) ||
           /^\/d1\/database\/[\da-f-]+\/query$/.test(suffix))
       )
     )
@@ -54,7 +84,7 @@ export function cloudflareClient(token, accountId, fetcher = fetch) {
     let response;
     try {
       response = await fetcher(
-        `https://api.cloudflare.com/client/v4/accounts/${accountId}${suffix}`,
+        `https://api.cloudflare.com/client/v4/accounts/${account}${suffix}`,
         {
           method,
           redirect: 'error',

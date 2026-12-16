@@ -1,0 +1,267 @@
+import planEvidence from '../../data/cloudflare-plan-evidence.json';
+import type { TrialQueueEnv } from '../../src/unattended/trial-queue-scheduler';
+import { type AccountReading, stopCampaign } from './campaign';
+import type { InvocationVersions } from './invocations';
+import { trialMinuteMs, trialStartDelayMs } from './timing';
+
+const offset = 3 * trialMinuteMs;
+const dayMs = 24 * 60 * trialMinuteMs;
+const maxMeasurementMs = 12_000;
+
+type Input = {
+  db: D1Database;
+  queue: NonNullable<TrialQueueEnv['TRIAL_QUEUE']>;
+  analytics: Pick<AnalyticsSQLBinding, 'query'>;
+  versions: Readonly<Record<'br6' | 'r10c', InvocationVersions>>;
+  readAccount(): Promise<AccountReading>;
+  shutdown(): Promise<'prepared' | 'verified' | 'unverified' | 'ineligible'>;
+  closeoutProbe?: boolean;
+};
+
+const open =
+  'stopped=0 AND stopped_at IS NULL AND opens_at=?1 AND expires_at>?2';
+
+async function meter(
+  input: Input,
+  generation: number,
+  scheduledAt: number,
+  slot: number,
+  clock: () => number,
+) {
+  const startedAt = clock();
+  const permit = await input.db
+    .prepare(`INSERT OR IGNORE INTO r10c_supervisor_meter
+    (slot,generation,account,started_at)
+    SELECT s.at,c.opens_at,?4,?2 FROM r10c_campaign_control c
+    JOIN r10c_campaign_slots s ON s.at=?3 WHERE c.id=1 AND ${open}
+    AND c.opens_at<=?2 AND s.claimed_at IS NULL AND s.supervised_at IS NULL
+    RETURNING slot`)
+    .bind(generation, startedAt, slot, planEvidence.accountId)
+    .first();
+  if (!permit) return false;
+  if (clock() - scheduledAt > trialStartDelayMs) throw Error('METER_EXPIRED');
+  const reading = await input.readAccount();
+  const recordedAt = clock();
+  if (
+    !freshReading(reading, startedAt, recordedAt, slot, recordedAt) ||
+    recordedAt - scheduledAt > trialStartDelayMs
+  )
+    throw Error('METER_EXPIRED');
+  const result = await input.db
+    .prepare(`UPDATE r10c_supervisor_meter SET recorded_at=?5,payload=?6
+    WHERE slot=?3 AND generation=?1 AND account=?4 AND started_at=?2 AND recorded_at IS NULL
+    AND EXISTS(SELECT 1 FROM r10c_campaign_control WHERE id=1
+      AND stopped=0 AND stopped_at IS NULL AND opens_at=?1 AND expires_at>?5)`)
+    .bind(
+      generation,
+      startedAt,
+      slot,
+      planEvidence.accountId,
+      recordedAt,
+      JSON.stringify(reading),
+    )
+    .run();
+  return result.meta.changes === 1;
+}
+
+function freshReading(
+  reading: AccountReading,
+  startedAt: number,
+  recordedAt: number,
+  slot: number,
+  now: number,
+) {
+  const measured = reading?.measuredAt;
+  return (
+    reading?.plan === 'free' &&
+    Number.isSafeInteger(measured) &&
+    measured >= startedAt &&
+    measured <= recordedAt &&
+    recordedAt <= now &&
+    recordedAt - measured < maxMeasurementMs &&
+    now - measured <= offset + trialStartDelayMs &&
+    Math.floor(measured / dayMs) === Math.floor(slot / dayMs)
+  );
+}
+
+async function claim(
+  input: Input,
+  generation: number,
+  slot: number,
+  clock: () => number,
+) {
+  const { db, analytics, versions } = input;
+  const now = clock();
+  const ready = await db
+    .prepare(`UPDATE r10c_campaign_slots SET supervised_at=?2
+      WHERE at=?3 AND supervised_at IS NULL AND claimed_at IS NULL
+      AND EXISTS(SELECT 1 FROM r10c_campaign_control WHERE id=1 AND ${open})
+      RETURNING ordinal, (
+        SELECT json_object('started_at',m.started_at,'recorded_at',m.recorded_at,
+          'reading',json(m.payload),'previous_at',p.at,'previous_settled',p.settled_at)
+        FROM r10c_supervisor_meter m LEFT JOIN r10c_campaign_slots p
+          ON p.ordinal=r10c_campaign_slots.ordinal-1
+        WHERE m.generation=?1 AND m.slot=?3 AND m.account=?4 AND m.recorded_at IS NOT NULL
+      ) AS evidence`)
+    .bind(generation, now, slot, planEvidence.accountId)
+    .first<{ ordinal: number; evidence: string | null }>();
+  if (!ready) return false;
+  if (ready.evidence === null) throw Error('METER_MISSING');
+  const receipt: {
+    started_at: number;
+    recorded_at: number;
+    reading: AccountReading;
+    previous_at: number | null;
+    previous_settled: number | null;
+  } = JSON.parse(ready.evidence);
+  const { reading } = receipt;
+  if (
+    receipt.started_at < slot - offset ||
+    receipt.recorded_at >= slot ||
+    !freshReading(
+      reading,
+      receipt.started_at,
+      receipt.recorded_at,
+      slot,
+      clock(),
+    )
+  )
+    throw Error('METER_STALE');
+  const version = versions.r10c['astro-r10br2-trial'];
+  // A terminal wake never needs the collection or analytics modules.
+  const { verifyControlInvocation } = await import('./invocations');
+  const [meterOk, predecessorOk] = await Promise.all([
+    verifyControlInvocation(
+      analytics,
+      version,
+      slot - offset,
+      receipt.started_at,
+    ),
+    ready.ordinal === 1 ||
+      (receipt.previous_at !== null &&
+        receipt.previous_settled !== null &&
+        verifyControlInvocation(
+          analytics,
+          version,
+          receipt.previous_at + offset,
+          receipt.previous_settled,
+        )),
+  ]);
+  const { dispatchProtectedSlot } = await import('./dispatch');
+  if (
+    !meterOk ||
+    !predecessorOk ||
+    !freshReading(
+      reading,
+      receipt.started_at,
+      receipt.recorded_at,
+      slot,
+      clock(),
+    ) ||
+    clock() - slot > trialStartDelayMs
+  )
+    throw Error('CONTROL_EVIDENCE_UNAVAILABLE');
+  return dispatchProtectedSlot(db, input.queue, slot, reading, clock, 'staged');
+}
+
+/** Each tick runs in its own Scheduled invocation. No external effects after a terminal latch. */
+export async function superviseStagedTick(
+  event: Pick<ScheduledController, 'cron' | 'scheduledTime'>,
+  generation: number,
+  input: Input,
+  clock = Date.now,
+) {
+  const now = clock();
+  const reported = event.scheduledTime;
+  if (
+    !event.cron ||
+    !Number.isSafeInteger(reported) ||
+    reported <= 0 ||
+    reported > now ||
+    now - reported > trialStartDelayMs ||
+    now < generation
+  )
+    return 'ignored';
+  // At most three minute-aligned rows can fall in the inclusive arrival window.
+  // Count ambiguous matches before checking the current time, just as at preparation.
+  const controlTable = input.closeoutProbe
+    ? 'r10c_closeout_probe_control'
+    : 'r10c_campaign_control';
+  const tickTable = input.closeoutProbe
+    ? 'r10c_closeout_probe_ticks'
+    : 'r10c_supervisor_ticks';
+  const { results } = await input.db
+    .prepare(`SELECT t.at,t.slot,t.phase,c.expires_at,c.stopped,c.stopped_at,c.closeout_at
+    FROM ${controlTable} c JOIN ${tickTable} t
+    ON t.at BETWEEN ?1 AND ?2 AND t.cron=?3 WHERE c.id=1 AND c.opens_at=?4 LIMIT 2`)
+    .bind(reported - trialStartDelayMs, reported, event.cron, generation)
+    .all<{
+      at: number;
+      slot: number;
+      phase: 'claim' | 'meter' | 'settle' | 'stop';
+      expires_at: number;
+      stopped: number;
+      stopped_at: number | null;
+      closeout_at: number | null;
+    }>();
+  const tick = results[0];
+  if (results.length !== 1 || !tick || now - tick.at > trialStartDelayMs)
+    return 'ignored';
+  const at = tick.at;
+  const control = tick;
+  if (
+    input.closeoutProbe &&
+    (tick.phase !== 'stop' ||
+      tick.slot !== 0 ||
+      control.stopped !== 1 ||
+      control.stopped_at === null ||
+      now >= control.expires_at)
+  )
+    return 'ignored';
+  if (control.stopped_at !== null) return input.shutdown();
+  if (control.stopped !== 0) return 'ignored';
+  if (now >= control.expires_at || tick.phase === 'stop') {
+    if (now < control.expires_at && at !== control.closeout_at)
+      return 'ignored';
+    await stopCampaign(input.db, clock());
+    return 'stopped';
+  }
+  try {
+    if (tick.phase === 'meter')
+      return (await meter(input, generation, at, tick.slot, clock))
+        ? 'metered'
+        : 'ignored';
+    if (tick.phase === 'claim')
+      return (await claim(input, generation, tick.slot, clock))
+        ? 'claimed'
+        : 'ignored';
+    const current = await input.db
+      .prepare(`UPDATE r10c_supervisor_meter
+      SET settlement_started_at=?2 WHERE slot=?3 AND generation=?1
+      AND settlement_started_at IS NULL
+      AND EXISTS (SELECT 1 FROM r10c_campaign_control WHERE id=1 AND ${open})
+      AND EXISTS (SELECT 1 FROM r10c_campaign_slots WHERE at=?3 AND claimed_at IS NOT NULL AND settled_at IS NULL)
+      RETURNING (SELECT ordinal FROM r10c_campaign_slots WHERE at=?3) AS ordinal`)
+      .bind(generation, now, tick.slot)
+      .first<{ ordinal: number }>();
+    if (!current) return 'ignored';
+    const { settlePredecessor } = await import('./invocations');
+    const { sealClosedCampaign } = await import('./dispatch');
+    if (
+      !(await settlePredecessor(
+        current.ordinal,
+        input.db,
+        input.analytics,
+        input.versions,
+        clock,
+      )) ||
+      clock() - at > trialStartDelayMs
+    )
+      throw Error('SETTLEMENT_UNAVAILABLE');
+    await sealClosedCampaign(input.db, clock());
+    return 'settled';
+  } catch {
+    await stopCampaign(input.db, clock());
+    return 'stopped';
+  }
+}

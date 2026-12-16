@@ -1,0 +1,103 @@
+import { maxCampaignSlots } from './campaign';
+import { trialMinuteMs, trialStartDelayMs } from './timing';
+
+const offset = 3 * trialMinuteMs;
+const dayMs = 1440 * trialMinuteMs;
+type Tick = Readonly<{
+  at: number;
+  phase: 'meter' | 'claim' | 'settle' | 'stop';
+  slot: number;
+}>;
+/** Start-to-start spacing ensures that official event windows remain disjoint. */
+export function supervisorTicks(
+  slots: readonly number[],
+  opensAt: number,
+  closeoutAt: number,
+  expiresAt: number,
+) {
+  if (
+    !slots.length ||
+    slots.length > maxCampaignSlots ||
+    !Number.isSafeInteger(opensAt) ||
+    opensAt <= 0 ||
+    opensAt % trialMinuteMs !== 0
+  )
+    throw Error('INVALID_SUPERVISOR_MANIFEST');
+  const ticks: Tick[] = [];
+  let earliest = opensAt;
+  for (const slot of slots) {
+    if (
+      !Number.isSafeInteger(slot) ||
+      slot % trialMinuteMs !== 0 ||
+      slot - offset < earliest ||
+      Math.floor((slot - offset) / dayMs) !==
+        Math.floor((slot + offset + trialStartDelayMs) / dayMs)
+    )
+      throw Error('INVALID_SUPERVISOR_SLOT');
+    ticks.push(
+      { at: slot - offset, phase: 'meter', slot },
+      { at: slot, phase: 'claim', slot },
+      { at: slot + offset, phase: 'settle', slot },
+    );
+    earliest = slot + 2 * offset;
+  }
+  if (
+    !Number.isSafeInteger(closeoutAt) ||
+    !Number.isSafeInteger(expiresAt) ||
+    closeoutAt % trialMinuteMs !== 0 ||
+    expiresAt % trialMinuteMs !== 0 ||
+    closeoutAt < earliest ||
+    expiresAt < closeoutAt + offset ||
+    Math.floor(closeoutAt / dayMs) !==
+      Math.floor((expiresAt + 2 * offset + trialStartDelayMs) / dayMs)
+  )
+    throw Error('INVALID_SUPERVISOR_CLOSEOUT');
+  ticks.push(
+    { at: closeoutAt, phase: 'stop', slot: 0 },
+    { at: expiresAt, phase: 'stop', slot: 0 },
+    { at: expiresAt + offset, phase: 'stop', slot: 0 },
+    { at: expiresAt + 2 * offset, phase: 'stop', slot: 0 },
+  );
+  return ticks;
+}
+
+/** Prepare the private trial schedule before enabling its generation. */
+export async function installSchedule(
+  db: D1Database,
+  slots: readonly number[],
+  generation: number,
+  closeoutAt: number,
+  expiresAt: number,
+  crons: Readonly<Record<string, string>>,
+) {
+  const ticks = supervisorTicks(slots, generation, closeoutAt, expiresAt);
+  if (Object.keys(crons).length !== ticks.length)
+    throw Error('INVALID_SUPERVISOR_CRON');
+  const rows = ticks.map(({ at, phase, slot }) => {
+    const cron = crons[at];
+    if (typeof cron !== 'string' || !cron.trim() || cron.length > 256)
+      throw Error('INVALID_SUPERVISOR_CRON');
+    return [at, cron, phase, slot];
+  });
+  // As with campaign slots, one bound JSON value keeps setup within D1's parameter limit.
+  const statements = [
+    db.prepare(`CREATE TABLE r10c_supervisor_ticks (
+      at INTEGER PRIMARY KEY, cron TEXT NOT NULL, phase TEXT NOT NULL, slot INTEGER NOT NULL)`),
+    db
+      .prepare(`INSERT INTO r10c_supervisor_ticks(at,cron,phase,slot)
+      SELECT json_extract(value,'$[0]'),
+        CASE WHEN EXISTS(SELECT 1 FROM r10c_campaign_control WHERE id=1 AND opens_at=?2 AND closeout_at=?3
+        AND expires_at=?4 AND stopped=1 AND stopped_at IS NULL) THEN json_extract(value,'$[1]') END,
+        json_extract(value,'$[2]'),json_extract(value,'$[3]') FROM json_each(?1)`)
+      .bind(JSON.stringify(rows), generation, closeoutAt, expiresAt),
+  ];
+  for (const operation of ['UPDATE', 'DELETE', 'INSERT']) {
+    statements.push(
+      db.prepare(`CREATE TRIGGER r10c_schedule_${generation}_${operation}
+      BEFORE ${operation} ON r10c_supervisor_ticks BEGIN SELECT RAISE(ABORT,'sealed schedule'); END`),
+    );
+  }
+  const results = await db.batch(statements);
+  if (results[1]?.meta.changes !== rows.length)
+    throw Error('SCHEDULE_NOT_INSTALLED');
+}

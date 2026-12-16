@@ -114,6 +114,114 @@ async function queued(env: Fixture, id = 'r07-fact') {
   return { draft, copy: batch!.parts[0]!.id, manage: batch!.parts[1]!.id };
 }
 
+it('delivers a separately approved Japanese X draft through only one simulated Telegram copy', async () => {
+  const e = await fixture();
+  await seedOne(e.catalog, sample('fact'));
+  const x = await approve(e, 'r07-fact', 'x');
+  const rendered = (await e.studio.preview(x.id))!.preview!;
+  expect(rendered.parts).toHaveLength(1);
+  const copyText = rendered.parts[0]!.text;
+  expect(validateLength(copyText).valid).toBe(true);
+  expect(await e.delivery.preferences('reader-a', '1100', pref(), 0)).toBe(
+    true,
+  );
+  const { copy } = await queued(e);
+  expect(await e.delivery.dispatch(copy, e.simulator)).toMatchObject({
+    state: 'sent',
+  });
+  expect(await e.delivery.dispatch(copy, e.simulator)).toMatchObject({
+    state: 'unchanged',
+  });
+  expect(e.simulator.requests).toHaveLength(1);
+  expect(e.simulator.requests[0]?.payload).toMatchObject({
+    text: expect.stringContaining(copyText),
+    link_preview_options: { is_disabled: true },
+    ...(copyText.length <= 256
+      ? {
+          reply_markup: {
+            inline_keyboard: [[{ copy_text: { text: copyText } }]],
+          },
+        }
+      : {}),
+  });
+}, 35000);
+
+it('preserves a valid X draft exceeding the Telegram clipboard limit in the message body', async () => {
+  const e = await fixture();
+  const sourceUrl = 'https://example.jp/r07/' + 'a'.repeat(259);
+  await seedOne(e.catalog, sample('fact', { sourceUrl }));
+  const x = await approve(e, 'r07-fact', 'x');
+  const parts = (await e.studio.preview(x.id))!.preview!.parts;
+  expect(parts).toHaveLength(1);
+  const text = parts[0]!.text;
+  expect(text.length).toBeGreaterThan(256);
+  expect(validateLength(text).valid).toBe(true);
+  await e.delivery.preferences('reader-a', '1100', pref(), 0);
+  const { copy } = await queued(e);
+  expect(await e.delivery.dispatch(copy, e.simulator)).toMatchObject({
+    state: 'sent',
+  });
+  const payload = e.simulator.requests[0]!.payload;
+  expect(payload.text).toContain('〔本文からコピー〕\n' + text);
+  expect(payload).not.toHaveProperty('reply_markup');
+}, 35000);
+
+it('keeps the source and supported detail when the Japanese summary repeats the headline', async () => {
+  const e = await fixture();
+  const item = sample('fact');
+  item.content.summaryJa = item.content.titleJa;
+  await seedOne(e.catalog, item);
+  const x = await approve(e, item.content.id, 'x');
+  const draft = (await e.studio.preview(x.id))!.preview!;
+  expect(draft.parts).toHaveLength(1);
+  const part = draft.parts[0]!.text;
+  expect(part.split(item.content.titleJa)).toHaveLength(2);
+  expect(part).toContain(item.content.sources[0]!.originalUrl);
+  expect(part).toContain('光年は距離の単位');
+  expect(validateLength(part).valid).toBe(true);
+}, 35000);
+
+it('keeps representative, original and page links behind independent rights approval', async () => {
+  const e = await fixture();
+  await seedOne(e.catalog, sample('celestial-object'));
+  const fixturePhoto = sample('official-photo', { photo: 'attachment' });
+  const media = fixturePhoto.content.media[0]!;
+  media.representativeUrl = 'https://example.jp/r07/rep.jpg';
+  const articleUrl = fixturePhoto.content.sources[0]!.originalUrl;
+  media.sourceUrl = articleUrl;
+  expect(media.originalUrl).toBeTruthy();
+  fixturePhoto.extra.photoDetails[0]!.thumbnailRights = [
+    {
+      ...media.rights.find(
+        (right) => right.channel === 'telegram' && right.action === 'republish',
+      )!,
+    },
+    {
+      ...media.rights.find(
+        (right) => right.channel === 'telegram' && right.action === 'republish',
+      )!,
+      action: 'modify',
+    },
+  ];
+  await seedOne(e.catalog, fixturePhoto);
+  const draft = await e.studio.target(fixturePhoto.content.id, 'telegram');
+  expect(draft).toMatchObject({
+    state: 'draft',
+    text: expect.stringContaining('代表画像 ' + media.representativeUrl),
+  });
+  expect(draft).toMatchObject({
+    text: expect.stringContaining('高解像度原版 ' + media.originalUrl),
+  });
+  expect(draft).toMatchObject({
+    text: expect.stringContaining('公式記事・画像掲載元 ' + articleUrl),
+  });
+  if (!draft || !('text' in draft)) throw new Error('Missing Telegram draft');
+  expect(draft.text.split(articleUrl)).toHaveLength(2);
+  expect(draft).toMatchObject({
+    text: expect.stringContaining(media.credit ?? 'missing-credit'),
+  });
+}, 35000);
+
 for (const [index, names] of [
   contentKinds.slice(0, 6),
   contentKinds.slice(6),
@@ -571,13 +679,17 @@ it('recovers a lease before dispatch but keeps an interrupted transfer uncertain
       )
       .run();
   await set(copy, null);
-  expect(await e.delivery.recover(copy)).toMatchObject({ state: 'pending' });
+  await set(manage, expire - 1000);
+  expect(await e.delivery.recoverExpired()).toEqual(
+    expect.arrayContaining([
+      { id: copy, state: 'pending' },
+      { id: manage, state: 'uncertain' },
+    ]),
+  );
+  expect(await e.delivery.recoverExpired()).toEqual([]);
+  expect(e.simulator.requests).toHaveLength(0);
   expect(await e.delivery.dispatch(copy, e.simulator)).toMatchObject({
     state: 'sent',
-  });
-  await set(manage, expire - 1000);
-  expect(await e.delivery.recover(manage)).toMatchObject({
-    state: 'uncertain',
   });
   expect(await e.delivery.dispatch(manage, e.simulator)).toMatchObject({
     state: 'unchanged',

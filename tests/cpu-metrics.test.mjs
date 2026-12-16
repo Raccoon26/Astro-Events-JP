@@ -81,7 +81,7 @@ describe('provider CPU evidence, never inferred elapsed CPU', () => {
   it('forbids production and fails closed on unavailable units', async () => {
     await expect(
       queryCpuMetrics({
-        accountId: 'a'.repeat(32),
+        accountId: '1514f5aa90cda572796a699965567bee',
         scriptName: 'astro-events-jp-production',
         start: '2026-11-16T14:00Z',
         end: '2026-11-16T14:01Z',
@@ -90,7 +90,7 @@ describe('provider CPU evidence, never inferred elapsed CPU', () => {
     await expect(
       queryCpuMetrics({
         token: 'synthetic',
-        accountId: 'a'.repeat(32),
+        accountId: '1514f5aa90cda572796a699965567bee',
         scriptName: 'astro-events-jp-staging',
         start: '2026-11-16T14:00Z',
         end: '2026-11-16T14:01Z',
@@ -115,7 +115,7 @@ it.each([true, false])(
     }));
     await queryCpuMetrics({
       token: 'synthetic',
-      accountId: 'a'.repeat(32),
+      accountId: '1514f5aa90cda572796a699965567bee',
       scriptName: 'astro-events-jp-staging',
       start: '2026-11-16T15:00Z',
       end: '2026-11-16T15:01Z',
@@ -148,7 +148,7 @@ it.each([
     await expect(
       queryCpuMetrics({
         token: 'synthetic',
-        accountId: 'a'.repeat(32),
+        accountId: '1514f5aa90cda572796a699965567bee',
         scriptName: 'astro-events-jp-staging',
         start: '2026-11-16T15:00Z',
         end: '2026-11-16T15:01Z',

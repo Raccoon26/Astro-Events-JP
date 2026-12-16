@@ -101,6 +101,40 @@ const atom = (suffix = 'v2') =>
   '<published>2026-12-01T00:00:00Z</published></entry></feed>';
 
 describe('synthetic astronomy format contracts', () => {
+  it('keeps APOD preview, original and official image page separate without granting rights', () => {
+    const profile = scienceSourceCandidates.find(
+      ({ id }) => id === 'nasa-apod',
+    )!.profile;
+    const parsePhoto = (hdurl: string) =>
+      parseScienceDocument(
+        JSON.stringify({
+          date: '2026-12-01',
+          title: '合成画像',
+          media_type: 'image',
+          copyright: 'Fixture owner',
+          url: 'https://apod.nasa.gov/fixture-small.jpg',
+          hdurl,
+        }),
+        'application/json',
+        profile.documentOrigin + profile.documentPaths[0],
+        profile,
+        'official-photo',
+      ).items[0];
+    expect(
+      parsePhoto('https://apod.nasa.gov/fixture-original.jpg')?.image,
+    ).toMatchObject({
+      representativeUrl: 'https://apod.nasa.gov/fixture-small.jpg',
+      originalUrl: 'https://apod.nasa.gov/fixture-original.jpg',
+      pageUrl: 'https://apod.nasa.gov/apod/ap261201.html',
+      rights: 'restricted',
+    });
+    for (const invalid of [
+      'https://example.invalid/original.jpg',
+      'https://apod.nasa.gov/large.jpg?token=fixture',
+    ]) {
+      expect(parsePhoto(invalid)?.image?.originalUrl).toBeNull();
+    }
+  });
   it.each(contentKinds)(
     'maps %s evidence into an unpublished R01 draft',
     async (kind) => {
@@ -310,6 +344,41 @@ describe('synthetic astronomy format contracts', () => {
         'news',
       ),
     ).toThrow();
+  });
+  it('separates canonical, article dates and representative image without inventing an original', () => {
+    const profile = scienceSourceCandidates.find(
+      (x) => x.id === 'esa-hubble',
+    )!.profile;
+    const url = 'https://esahubble.org/news/demo';
+    const representative = 'https://cdn.esahubble.org/images/demo.jpg';
+    const body = `<html lang="ja"><head><link rel="canonical" href="${url}">
+      <meta property="og:title" content="合成ニュース"><meta property="og:image:secure_url" content="${representative}">
+      <meta name="image:credit" content="Fixture credit"></head><body>
+      <time itemprop="datePublished" datetime="2026-11-01"></time><article>
+      <time itemprop="datePublished" datetime="2026-12-01"></time>
+      <time itemprop="dateModified" datetime="2026-12-02T09:00:00+09:00"></time></article></body></html>`;
+    const read = (html: string) =>
+      parseScienceDocument(html, 'text/html', url, profile, 'news').items[0];
+    expect(read(body)).toMatchObject({
+      originalUrl: url,
+      published: { precision: 'day', value: '2026-12-01' },
+      modified: { precision: 'instant', value: '2026-12-02T00:00:00.000Z' },
+      image: {
+        pageUrl: url,
+        representativeUrl: representative,
+        originalUrl: null,
+        credit: 'Fixture credit',
+        rights: 'unknown',
+      },
+    });
+    expect(
+      read(
+        body.replace(
+          '</article>',
+          '<time itemprop="datePublished" datetime="2026-12-03"></time></article>',
+        ),
+      )?.published,
+    ).toBeNull();
   });
   it('rejects oversize payload, pre-cancelled work and invalid byte encoding', () => {
     expect(() => parse('星'.repeat(90_000))).toThrow('body-too-large');

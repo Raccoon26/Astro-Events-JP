@@ -13,8 +13,8 @@ import {
 } from '../scripts/cron-policy.mjs';
 import { verifyStagingRecovery } from '../scripts/recovery-policy.mjs';
 
-const accountId = 'a'.repeat(32),
-  dbId = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb';
+const accountId = '1514f5aa90cda572796a699965567bee',
+  dbId = '14a756a0-4721-482a-9021-47d237be6f02';
 const proof = () => ({
   accountId,
   plan: 'free',
@@ -223,7 +223,7 @@ describe('authenticated remote prerequisites without external network', () => {
         : url.endsWith('/d1/database')
           ? []
           : url.endsWith('/workers/scripts')
-            ? [{ id: 'existing-project' }]
+            ? [{ id: 'astro-events-jp-staging' }]
             : { schedules: [] };
       expect(options.method).toBe('GET');
       return Response.json({ success: true, result });
@@ -244,7 +244,7 @@ describe('authenticated remote prerequisites without external network', () => {
     });
     expect(
       request.mock.calls.some(([url]) =>
-        url.includes('existing-project/schedules'),
+        url.includes('astro-events-jp-staging/schedules'),
       ),
     ).toBe(true);
   });
@@ -255,7 +255,7 @@ describe('authenticated remote prerequisites without external network', () => {
         result: url.endsWith('/subscriptions')
           ? []
           : url.endsWith('/d1/database')
-            ? [{ uuid: dbId }]
+            ? [{ uuid: dbId, name: 'astro-events-jp-staging' }]
             : url.endsWith('/workers/scripts')
               ? []
               : { uuid: dbId },

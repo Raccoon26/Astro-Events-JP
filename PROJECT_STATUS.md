@@ -1,4 +1,36 @@
-# DEV-R10BR6 Queue 최적화와 PC 완전 종료 실증
+# DEV-R10C Queue 성능과 staging 준비
+
+2026-12-12 JST 기준으로 종료 전용 진단을 격리 D1의 두 테이블과 기존 감독 Worker로 준비했다. 기존 수집 세대와 Queue는 그대로 유지하고 진단에서 예약 해제·공식 CPU·지연 호출만 확인한다. 원격 시작은 12월 13일 09:00 JST 이후 당일·누적 보호 확인을 거친다. 진단 후 동일 후보 3회는 한 세대로 계획한다. 현재 Pilot 5/10회, 연속 성공 0/3회, 안정성 0/30회다. [종료 검증과 예산](docs/dev-r10c/closeout-probe.md)
+
+2026-12-12 11시대 JST 기준으로 PC 독립 실행은 BR6와 09:49~10:14 증거로 충족했다. Pilot 5/10회, 잔여 5회, 연속 성공 0/3회, 안정성 0/30회다. 첫 Queue의 D1 왕복을 5→3회로 줄이고 합성 robots 규칙 평가를 기존 응답 Worker로 분리했다. 실제 robots·DNS 6.189ms, 검역까지 6.831초, 수집 정산 및 자동 정지 성공. Cron 해제는 완료됐으나 해당 호출 CPU 10.758ms로 회차는 실패했다. 종료 경로 후속 변경은 로컬 검증 단계다. 시험 자원은 비활성이고 남은 일일 D1 읽기 예산으로 새 세대를 준비할 수 없다. PR #53은 Draft, DEV-R10D는 대기 상태다. [호출별 증거와 재개 조건](docs/dev-r10c/robots-queue-cpu.md)
+
+2026-12-12 09:49~10:14 JST의 PC 종료 구간에 Cloudflare가 실제 합성 수집·서명·D1 검역을 11.534초에 마쳤고 시험을 자동 종료했다. 첫 robots·DNS Queue CPU 10.249ms로 정산은 거부됐다. 시험 Queue 연결 제거와 자원 비활성화를 확인했다. Pilot 누적 4/10회, 잔여 6회, 연속 성공 0/3회, 성공한 PC 종료 Pilot 0회, 안정성 0/30회다. PR #53은 Draft이며 추가 시험은 CPU 개선 전까지 보류한다. [첫 호출 최적화와 PC 종료 증거](docs/dev-r10c/robots-queue-cpu.md)
+
+2026-12-12 04:26 JST 합성 Pilot은 서명·검역까지 21.091초에 도달했다. 첫 robots·DNS Queue 공식 CPU가 10.099ms여서 정산을 거부하고 D1 영속 정지와 자동 종료를 확인했다. 누적 Pilot 3/10회, 연속 성공 0/3회, PC 완전 종료 0회, 안정성 0/30회다. PR #53은 Draft이며 DEV-R10D 착수는 대기 중이다. [개인용 기준 및 호출별 CPU](docs/dev-r10c/personal-operation-acceptance.md)
+
+2026-12-12 JST 사용자 승인으로 개인용 초기 운영은 누적 Pilot 최대 10회, 동일 후보 연속 3회 성공과 PC 완전 종료 1회, 후속 30회 중 29회 이상 성공을 적용한다. 기존 합성 수집 2회·성공 정산 0회와 연구 목표를 보존한다. [개인용 운영 검증 기준](docs/dev-r10c/personal-operation-acceptance.md)
+
+DEV-R10C는 감독 시간표를 시험 D1에 봉인하고 선점·Queue 단계 준비를 단순화했다. 합성 3슬롯에서 선점 SQL은 27→15문장이다. 후보 진단 버전의 배포·상세·Cron 조회가 일치하지 않아 원격 CPU와 Pilot은 보류했다. 누적 수집 2/3회, 성공 정산 0회, 장기 시험 0회다. 원본 시험 배포와 영속 정지 상태로 복원했으며 PR #53은 Draft다. [측정값·운영 기준 변경 제안](docs/dev-r10c/architecture-review.md)
+
+2026-12-12 JST 감독 Worker의 계측·선점·정산·주소/키 차단·Cron 종료를 독립 호출로 구분했다. 무수집 재측정 다섯 호출은 모두 10ms 이하였다. 01:23 실제 합성 수집은 11.582초에 검역을 마쳤고 선점 CPU 11.301ms로 정산을 차단했다. 01:32 수집은 선점 없이 자동 종료됐고 실제 주소·키 차단 CPU는 10.044ms였다. 누적 수집 2/3회, 성공 정산 0/3회, 장기 실증 0/1,200회다. D1 영속 정지와 Cron·공개 주소·Preview·시험 키 및 Queue 연결 해제를 확인했다. DEV-R10C는 성능 기준 미충족으로 보류한다. [감독 CPU와 Pilot 보고서](docs/dev-r10c/supervisor-cpu.md)
+
+2026-12-11 JST에 합성 시험의 Cron 시작 허용 범위를 120초로 조정하고 지연된 Cloudflare 예약 두 건을 검증했다. 수집 1/3회가 서명과 D1 검역까지 완료됐다. 첫 감독 호출 CPU가 19.593ms로 10ms를 초과해 정산 성공은 0/3회다. 다음 슬롯의 신규 수집을 차단하고 D1 영속 정지, Cron·공개 주소·Preview 자동 종료와 후속 Queue 연결 제거를 확인했다. 장기 시험 0/1,200회이며 DEV-R10C는 감독 CPU 보완 대기다. [Cron 지연과 Pilot 실측 보고서](docs/dev-r10c/cron-delay-retry.md)
+
+2026-12-11 JST에 빈 시험 D1과 격리 Queue 연결을 준비하고 Cloudflare 내부 계측을 통과했다. 첫 Pilot 예약 호출이 48초 늦게 도착해 30초 시작 기한에서 차단됐다. 예약 호출 1회, 수집 선점·정산 0/3, 장기 수집 0/1,200이다. Worker의 영속 정지 및 자동 종료와 이후 Queue 연결 제거를 확인했다. [실제 Pilot과 종료 보고서](docs/dev-r10c/pilot-preparation.md)
+
+2026-12-11 JST에 Cloudflare 진단 Cron 4회를 실행했다. 지연된 예약 시각을 승인된 슬롯에 대응시키고 Worker 제어 API의 리다이렉트 처리를 보완했다. 종료 전용 호출에서 격리 D1 정지, Cron 해제 및 시험 Worker 3개의 공개 주소·Preview·서명 키 비활성을 확인했다. 계정 사용량의 Worker 내부 계측과 수집 Pilot은 보류다. Pilot 및 장기 수집 실증은 각각 0/3, 0/1,200이다. 시험 자원과 남은 시작 조건은 [원격 진단 보고서](docs/dev-r10c/runtime-diagnostic.md)에 기록했다.
+
+2026-12-10 JST에 구독 API 접근, Cloudflare의 Workers Free 표시, UTC 당일 Queue SQL 집계 0 operations 및 시험 Worker 전용 제어를 확인했다. 계측 전용 버전을 미배포 상태로 올리고 Analytics SQL 바인딩을 확인했다. Pilot의 마지막 슬롯을 별도 감독 호출에서 정산하고 종료하도록 준비했다. 원격 pilot 0/3회 및 전체 0/1,200회다. [권한 검증과 종료 조건](docs/dev-r10c/queue-stop.md)
+
+2026-12-10 JST에 시험 Queue 연결 제거를 운영자 후속 절차로 분리했다. 격리 D1의 영속 정지, 잔여 메시지 차단, 이전 슬롯의 검역·호출별 계측이 없을 때의 자동 중단을 합성 환경에서 검증했다. Cloudflare 내부의 Free 확인, 시험 Worker별 제어 연결 및 감독 호출의 총 사용량은 미검증이어서 신규 pilot은 0/3회다. [시험 종료 및 실행 조건](docs/dev-r10c/queue-stop.md)
+
+2026-12-10 JST에 Observability 전용 읽기 자격을 로컬 DPAPI에 연결해 계정 사용량 HTTP 200을 확인했다. Analytics SQL의 BR6 개별 호출 7개를 대조하고 격리 D1 정산 어댑터를 추가했다. Cloudflare 위임 정리와 신규 런타임 계측 조건이 남아 이번 캠페인은 예약하지 않았다. [재개 결과와 남은 게이트](docs/dev-r10c/observability-resume.md)
+
+합성 원격 CPU 시험의 범위가 2026-12-10 JST에 승인됐다. 계정의 Workers Free와 대시보드 사용량을 확인했으며, 실행 전에 지속적인 계정 바이트 계측과 이전 슬롯의 공식 CPU·검역 결과를 검증해야 한다. 신규 원격 시험 일정·자원·공식 표본은 아직 없다. PR #53은 Draft이며 원격 staging 변경 및 병합에 별도 승인이 필요하다. 후속 우선순위는 개인용 자동 수집·Telegram·X 수동 게시 지원이다. [캠페인 준비](docs/dev-r10c/campaign-runbook.md) · [개인 운영 및 앱 경계](docs/dev-r10c/personal-operation-roadmap.md)
+
+DEV-R10C는 지정 시험 경로의 DNS 디코딩, robots 평가 및 원자적 Queue 선점을 최적화했다. 격리 D1의 0004→0012 기존 데이터 보존과 DDL rollback을 시험했다. 운영 D1은 양쪽 0004, 수집·알림은 OFF다. 사용자 승인과 공식 원격 CPU·스키마 검증을 기다리므로 브랜치와 PR은 병합 보류다. [검증 경계](docs/dev-r10c/README.md) · [원격 시험 계획](docs/dev-r10c/remote-test-plan.md)
+
+## DEV-R10BR6 Queue 최적화와 PC 완전 종료 실증
 
 **CLOUDFLARE_FREE_CONTROLLED_TEST_PASSED**. 최종 빌드가 동일 PC의 Windows 완전 종료 구간에 지정 합성 HTTPS·Ed25519·검역을 마쳤고 공식 CPU 최고 9.676ms였다. 시험 DB의 정지, Cron과 공개 endpoint의 비활성 및 키 폐기를 확인했다. 초기 후보의 CPU 초과 결과를 보존하고 장기 P99와 실제 출처 수집을 별도 게이트로 유지한다. [검증 결과](docs/dev-r10br6/README.md)
 

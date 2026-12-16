@@ -75,7 +75,7 @@ describe('deployment safety policy', () => {
   it('blocks unknown, paid, stale or exhausted account evidence', () => {
     const now = Date.now();
     const snapshot = {
-      accountId: 'a'.repeat(32),
+      accountId: '1514f5aa90cda572796a699965567bee',
       plan: 'free',
       checkedAt: new Date(now).toISOString(),
       requests: 0,

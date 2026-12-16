@@ -50,7 +50,7 @@ export type Purpose =
   | 'withdrawal';
 export type PhotoPlan = {
   type: 'attachment' | 'source-link';
-  variant: 'original' | 'thumbnail' | 'link';
+  variant: 'original' | 'thumbnail' | 'representative' | 'link';
   url: string;
   credits: string[];
 };
@@ -338,6 +338,28 @@ export async function compose(
   try {
     if (!personal)
       for (const m of assets.slice(0, 4)) {
+        if (m.representative) {
+          for (const [variant, choice] of [
+            ['representative', m.representative],
+            ['original', m.original],
+          ] as const) {
+            if (choice.type === 'image' && link(choice.url))
+              preview.push({
+                type: 'attachment',
+                variant,
+                url: choice.url,
+                credits: choice.credits.map(plain),
+              });
+          }
+          if (m.page?.type === 'link' && link(m.page.url))
+            preview.push({
+              type: 'source-link',
+              variant: 'link',
+              url: m.page.url,
+              credits: m.page.credits.map(plain),
+            });
+          continue;
+        }
         const choices = [
           { variant: 'original' as const, choice: m.original },
           { variant: 'thumbnail' as const, choice: m.thumbnail },
@@ -365,6 +387,21 @@ export async function compose(
         [
           edition.sourceUrl,
           ...preview.filter((p) => p.type === 'source-link').map((p) => p.url),
+          ...(channel === 'telegram'
+            ? preview
+                .filter(
+                  (p) =>
+                    p.type === 'attachment' &&
+                    (p.variant === 'representative' ||
+                      assets.some(
+                        (a) =>
+                          a.representative &&
+                          a.original.type === 'image' &&
+                          a.original.url === p.url,
+                      )),
+                )
+                .map((p) => p.url)
+            : []),
         ].filter((u): u is string => u !== null),
       ),
     ];
@@ -392,6 +429,7 @@ export async function compose(
     if (purpose === 'correction' && !c.revision.reasonJa) readyCopy = false;
     if (c.kind === 'official-photo' && !preview.length) readyCopy = false;
     headline = plain(c.titleJa);
+    const summary = plain(c.summaryJa);
     const title =
       (purpose === 'correction'
         ? '【訂正】'
@@ -400,7 +438,7 @@ export async function compose(
           : '【' + labels[c.kind] + '】') + headline;
     const blocks = [
       ...new Set([
-        plain(c.summaryJa),
+        ...(summary === headline ? [] : [summary]),
         ...details(c),
         '公開：' + jst(c.publishedAt),
         ...(edition.extra.explanationJa
@@ -423,9 +461,36 @@ export async function compose(
         ),
       ]),
     ];
+    const enhancedTelegram =
+      channel === 'telegram' && assets.some((a) => a.representative);
+    const labelsForLink = (url: string) => {
+      const roles: string[] = preview
+        .filter((p) => p.url === url)
+        .map((p) =>
+          p.variant === 'representative'
+            ? '代表画像'
+            : p.variant === 'original'
+              ? '高解像度原版'
+              : p.variant === 'thumbnail'
+                ? 'サムネイル'
+                : '画像掲載元',
+        );
+      if (url === edition.sourceUrl) roles.unshift('公式記事');
+      return roles.length ? [...new Set(roles)].join('・') + ' ' + url : url;
+    };
     const ends = [
       ...(credit.length ? ['クレジット：' + credit.join('／')] : []),
-      ...links,
+      ...(enhancedTelegram && preview.length
+        ? [
+            ...(preview.some((p) => p.type === 'attachment')
+              ? ['直接画像：許可範囲内で利用可・クレジット必須']
+              : []),
+            ...(preview.some((p) => p.type === 'source-link')
+              ? ['掲載元リンク：ページの画像利用条件を確認']
+              : []),
+          ]
+        : []),
+      ...(enhancedTelegram ? links.map(labelsForLink) : links),
       ...(channel === 'x' ? ['#' + tags[c.kind]] : []),
     ];
     text = [title, ...blocks, ...caveats, ...ends].join('\n');

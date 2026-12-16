@@ -1,5 +1,7 @@
 # DEV-00~10 로드맵
 
+후속 개발은 [업데이트된 마스터 로드맵](DEV_R00_MASTER_ROADMAP.md)을 적용한다. 개인용 정보 수집 및 Telegram 운영의 승인 경로와 앱 전용 출시 경로가 각각 정의돼 있다. 이 문서의 기존 완료·계약 이력은 그대로 적용한다.
+
 DEV-06R은 DEV-06의 별도 수신 시험 준비 단계다. 승인된 1회 합성 시험과 실제 수신 증거는 코드 병합 결과와 구분한다. DEV-07 진입은 별도 요청에 따른다. [DEV-06R](DEV06R_LIVE_VALIDATION.md).
 
 DEV06 현재: 로컬 알림/Outbox/callback/Private Reports 계약·이메일 준비 진단을 구현했다. 실제 전송·인증·이메일 수신·원격0008·전체 CPU는 별도 승인 검증으로 보존한다. 아래 06 완료 조건 중 실수신 요구를 삭제하지 않으며 이번 사용자 범위에 따라 활성화하지 않는다. [완료 근거](DEV06_COMPLETION.md). 이전 문단의 DEV06 미시작 표시는 이력이며 DEV07은 자동 시작하지 않는다.
@@ -67,3 +69,7 @@ A 코드·시험·비용 설계·보호 병합을 판정한다. B 제한 staging
 ## DEV-10R-A 로컬 수집 전송
 
 DEV-10R-A는 승인형 Windows 대안을 마련했다. DEV-10R-B와 원격 egress 실증은 [별도 승인 경계](DEV10R_A_RELEASE_GATE.md)를 따른다.
+
+# Cloudflare account
+
+All current and future Astro-Events-JP stages target account `1514f5aa90cda572796a699965567bee` on Workers Free. Remote commands require a matching configuration, credential scope and resource manifest. Development on R10D can proceed locally on its own branch while R10C is pending. Live sources, Telegram, migrations and deployment retain their separate approvals.
