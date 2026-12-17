@@ -4,7 +4,7 @@
 
 ## 코드 연결
 
-Staging 빌드의 `FirstStagingOperations`와 `FirstStagingMeter`를 비공개 RPC로 연결했다. 공개 `/health`와 기존 진단 Cron은 기존 핸들러를 공유한다. 새 Cron, 큐, 공개 라우트, Production 진입점 및 실제 외부 발송 자격을 추가하지 않았다. 체크인 설정은 `FIRST_STAGING_MODE=off`, `FIRST_NASA_ENABLED=false`, `FIRST_TELEGRAM_ENABLED=false`다. 기존 전역 수집·발송 플래그도 계속 `false`로 유지한다. [Cloudflare Service Bindings](https://developers.cloudflare.com/workers/runtime-apis/bindings/service-bindings/)
+Staging 후보 빌드의 `FirstStagingOperations`와 `FirstStagingMeter`를 비공개 RPC로 연결했다. [`wrangler.first-staging.json`](../../wrangler.first-staging.json)은 승인 전용 빌드 설정이며 기존 자동 배포의 설정을 보존한다. CI는 기존 Staging과 같은 Worker·계정·D1·Cron인지 확인한 뒤 이 후보를 dry-run으로 패키징한다. 공개 `/health`와 기존 진단 Cron은 기존 핸들러를 공유한다. 새 Cron, 큐, 공개 라우트, Production 진입점 및 실제 외부 발송 자격을 추가하지 않았다. 체크인 설정은 `FIRST_STAGING_MODE=off`, `FIRST_NASA_ENABLED=false`, `FIRST_TELEGRAM_ENABLED=false`다. 기존 전역 수집·발송 플래그도 계속 `false`로 유지한다. [Cloudflare Service Bindings](https://developers.cloudflare.com/workers/runtime-apis/bindings/service-bindings/)
 
 - 수집 역할은 지정 NASA 출처·승인 지문의 1회 예약을 D1에서 선점한다. `robots.txt` 및 RSS 순서와 해시, 활성 승인, DNS·HTTPS, 응답 한도를 기존 수집기로 확인한다. Staging 전용 서명 audience와 키로 봉인한 본문만 원장에 결속한다. R02의 합성 audience와 합성 승인 행은 사용할 수 없다. R03는 이 서명 본문만 검역하며 후속 페이지를 가져오는 코드 경로가 없다.
 - 일본어 편집 역할은 현재 검역 기사에서 초안을 만들고 검토된 텍스트 권리의 판본과 근거를 기록한다. 별도의 검토 역할에서 원문 증거를 비교한 뒤 R04가 독립 승인, 현재 판본 및 권리를 재확인한다. 기존 R07 일본어 X 초안과 Telegram 복사본을 사용한다. 본인 대화의 현재 동의 행과 기사 한 건을 고정하여 Outbox의 복사용 부분만 발송 대상으로 삼는다.

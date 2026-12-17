@@ -1,7 +1,7 @@
+import { readFileSync } from 'node:fs';
 import { build } from 'esbuild';
 import { convertV4MiniflareOptions, Miniflare } from 'miniflare';
 import { expect, it } from 'vitest';
-import { readConfig } from '../scripts/cloudflare-policy.mjs';
 
 it('keeps the named staging RPC dormant with the checked-in flags and no outbound requests', async () => {
   const bundle = await build({
@@ -27,7 +27,8 @@ it('keeps the named staging RPC dormant with the checked-in flags and no outboun
       modules: true,
       compatibilityDate: '2026-11-11',
       script: bundle.outputFiles[0].text,
-      bindings: readConfig().env.staging.vars,
+      bindings: JSON.parse(readFileSync('wrangler.first-staging.json', 'utf8'))
+        .vars,
       d1Databases: ['DB'],
       host: '127.0.0.1',
       port: 0,
