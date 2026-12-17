@@ -263,8 +263,12 @@ export class ScienceTelegram {
       xFence: body.includesX ? approved?.fence : undefined,
     };
   }
-  async assemble(recipient: string) {
-    if (!contentId(recipient) || !(await this.studio.budget()))
+  async assemble(recipient: string, onlyDraft?: string) {
+    if (
+      !contentId(recipient) ||
+      (onlyDraft !== undefined && !short(onlyDraft)) ||
+      !(await this.studio.budget())
+    )
       throw Error('ASSEMBLY_OR_BUDGET');
     const selected = this.parse(await this.target(recipient)),
       now = this.studio.clock();
@@ -273,11 +277,13 @@ export class ScienceTelegram {
     const candidates = (
       await this.sql(
         `SELECT draft,rev,cadence,period,due FROM r07_intent WHERE recipient=? AND rev=?
-      AND queue_id IS NULL AND retired IS NULL AND due<=? AND due>=? ORDER BY due,priority DESC,draft LIMIT 10`,
+      AND queue_id IS NULL AND retired IS NULL AND due<=? AND due>=?
+      ${onlyDraft === undefined ? '' : 'AND draft=?'} ORDER BY due,priority DESC,draft LIMIT 10`,
         recipient,
         selected.prefs.revision,
         now,
         now - maxAge,
+        ...(onlyDraft === undefined ? [] : [onlyDraft]),
       ).all<Intent>()
     ).results;
     const accepted: { draft: DraftRow; current: Prepared; intent: Intent }[] =

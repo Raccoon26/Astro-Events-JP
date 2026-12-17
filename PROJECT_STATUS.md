@@ -4,6 +4,8 @@ PR #55에 최초 NASA 두 요청과 본인 채팅의 기사 복사 1건을 제�
 
 # DEV-R10C/R10D 제한 운영 통합
 
+Staging 전용 비공개 수신·검역·편집·Outbox와 공식 계측 연결을 로컬 후보에 추가했다. 원격 Staging은 `0004` 진단 배포로 확인됐고 실제 수집·알림은 OFF다. 50+1문장 DDL 및 SHA-256은 보존했다. 배포·원격 D1 적용·최초 실수집에는 각각의 승인이 필요하다. [Staging 연결과 승인 조건](docs/dev-r10d/first-staging-connection.md)
+
 `dev/dev-r10cd-limited`에 R10C와 R10D의 고유 변경을 통합했다. 합성 NASA RSS가 안전 수집, 서명 수신, 검역, 일본어 편집·독립 검토와 X 초안, 본인 채팅 한 개의 모의 복사 메시지까지 이어진다. 읽기 확인에서 staging Health 200과 진단 모드를 확인했으며, D1 상세 조회는 HTTP 401로 최신 마이그레이션 원장을 확인하지 못했다. 실제 전송, staging D1 변경, 병합 및 운영 활성화는 지정 범위의 별도 승인 사항이다. [통합 검증·일괄 승인 문서](docs/dev-r10d/limited-operation-integration.md)
 
 # 개인용 제한 운영 준비와 회차 복구

@@ -20,7 +20,7 @@ type MeterEnv = {
   R10C_READ: string;
   R10C_OBS: string;
 };
-type Scope = { db: string; queue: string; dbCount: number };
+type Scope = { db: string; queue?: string; dbCount: number };
 type Params = { start: string; end: string };
 
 function requireValue(condition: unknown, stage: string): asserts condition {
@@ -120,6 +120,7 @@ async function countCrons(
   names: string[],
   token: string,
   fetcher: typeof fetch,
+  mustBeInactive: readonly string[] = [],
 ) {
   let total = 0;
   for (let i = 0; i < names.length; i += scheduleReadConcurrency) {
@@ -131,12 +132,37 @@ async function countCrons(
           fetcher,
         );
         requireValue(Array.isArray(result?.schedules), 'cron-inventory');
+        requireValue(
+          !mustBeInactive.includes(id) || result.schedules.length === 0,
+          'cron-reservation-overlap',
+        );
         return result.schedules.length;
       }),
     );
     for (const count of counts) total += count;
   }
   return total;
+}
+
+export async function readAccountQueueOperations(
+  env: MeterEnv,
+  clock = Date.now,
+) {
+  const measuredAt = clock();
+  const result = await one<{ events: number; operations: number }>(
+    env,
+    'SELECT count(*) AS events, sum(numBillableOperations) AS operations FROM events.queuesMessages',
+    {
+      start: `${utcDay(measuredAt)}T00:00:00Z`,
+      end: new Date(measuredAt).toISOString(),
+    },
+  );
+  assertFreshProfile(measuredAt, clock());
+  requireValue(
+    counter(result.events) && counter(result.operations),
+    'usage-missing',
+  );
+  return { measuredAt, queueOps: result.operations };
 }
 
 type StorageRow = {
@@ -221,7 +247,7 @@ type UsageReading = Omit<AccountReading, 'plan' | 'cron'>;
 function verifyScope(scope: Scope) {
   requireValue(
     uuid(scope.db) &&
-      /^[a-f0-9]{32}$/.test(scope.queue) &&
+      (scope.queue === undefined || /^[a-f0-9]{32}$/.test(scope.queue)) &&
       counter(scope.dbCount) &&
       scope.dbCount > 0,
     'account-scope',
@@ -262,6 +288,7 @@ export async function readTrialCronShard(
   shard: 'cron-a' | 'cron-b',
   clock = Date.now,
   fetcher = fetch,
+  mustBeInactive: readonly string[] = [],
 ) {
   verifyScope(scope);
   requireValue(isWorkerRoster(roster), 'worker-list');
@@ -269,7 +296,7 @@ export async function readTrialCronShard(
   const split = Math.ceil(roster.length / 2);
   const names =
     shard === 'cron-a' ? roster.slice(0, split) : roster.slice(split);
-  const cron = await countCrons(names, env.R10C_READ, fetcher);
+  const cron = await countCrons(names, env.R10C_READ, fetcher, mustBeInactive);
   assertFreshProfile(measuredAt, clock());
   return { measuredAt, cron, rosterKey: roster.join(',') };
 }
@@ -460,6 +487,7 @@ export async function readTrialUsagePart<K extends keyof UsageParts>(
         };
       }
       case 'queue': {
+        requireValue(scope.queue, 'queue-scope');
         const [queue, operations] = await Promise.all([
           get<{ backlog_count: number }>(
             `/queues/${scope.queue}/metrics`,

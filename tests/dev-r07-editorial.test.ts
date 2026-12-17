@@ -10,9 +10,14 @@ import {
   seedOne,
   seedTime,
 } from '../app/r07-local/runtime';
+import { catalogFixtureSchema } from '../src/astronomy/catalog/schema';
 import { emptyInput } from '../src/astronomy/catalog/science';
+import { AstronomyCatalog } from '../src/astronomy/catalog/store';
 import { contentKinds } from '../src/astronomy/contracts';
-import { ScienceQuarantine } from '../src/astronomy/ingestion/quarantine';
+import {
+  ScienceQuarantine,
+  scienceFixtureSchema,
+} from '../src/astronomy/ingestion/quarantine';
 import { scienceSourceCandidates } from '../src/astronomy/ingestion/sources';
 import { digest } from '../src/collection/text';
 import { workshop } from '../src/editorial/api';
@@ -22,6 +27,7 @@ import {
   readMemberPreferences,
   readPreferences,
 } from '../src/editorial/preferences';
+import { studioSchema } from '../src/editorial/schema';
 import { EditorialStudio } from '../src/editorial/studio';
 import {
   FirstArticleTelegram,
@@ -30,13 +36,19 @@ import {
 import { validateLength } from '../src/posts/length';
 import { PostStore } from '../src/posts/store';
 import { D1SourceRegistry } from '../src/registry';
-import { FirstOperation } from '../src/release/first-operation';
-import { sealCapture } from '../src/unattended/envelope';
+import { FirstOperation, firstNasaScope } from '../src/release/first-operation';
+import {
+  sealCapture,
+  stagingScienceAudience,
+} from '../src/unattended/envelope';
 import {
   approvalFingerprint,
   ScheduledCollector,
 } from '../src/unattended/runner';
-import { IsolatedCollectionStore } from '../src/unattended/store';
+import {
+  fixtureSchema,
+  IsolatedCollectionStore,
+} from '../src/unattended/store';
 import { readFirstNasaRss } from '../src/unattended/trial-transport';
 import { VerificationStore } from '../src/verification/store';
 import {
@@ -137,7 +149,11 @@ async function queued(env: Fixture, id = 'r07-fact') {
   return { draft, copy: batch!.parts[0]!.id, manage: batch!.parts[1]!.id };
 }
 
-async function firstOperation(e: Fixture, metered = true) {
+async function firstOperation(
+  e: Pick<Fixture, 'db' | 'clock'>,
+  metered = true,
+  sourceApproval?: string,
+) {
   await e.db
     .prepare(`CREATE TABLE deployment_identity (
     singleton INTEGER PRIMARY KEY, environment TEXT, database_name TEXT, schema_version INTEGER)`)
@@ -166,8 +182,171 @@ async function firstOperation(e: Fixture, metered = true) {
       metered ? { ...observation(e.clock()), provenance: 'cloudflare' } : null,
     { migration: overhead, supervision: overhead, cleanup: overhead },
     e.clock,
+    sourceApproval,
   );
 }
+
+it('admits only the staged signature and reserved NASA receipt through the non-fixture science stores', async () => {
+  const runtime = new Miniflare(
+    convertV4MiniflareOptions({
+      modules: true,
+      script:
+        'export default {fetch(){return new Response(null,{status:404})}}',
+      d1Databases: ['STAGING_SCIENCE'],
+      host: '127.0.0.1',
+      port: 0,
+    }),
+  );
+  running.push(runtime);
+  const db = await runtime.getD1Database('STAGING_SCIENCE');
+  await db.batch(
+    [
+      ...fixtureSchema,
+      ...scienceFixtureSchema,
+      ...catalogFixtureSchema,
+      ...studioSchema,
+    ]
+      .filter((statement) => !statement.startsWith('INSERT INTO '))
+      .map((statement) => db.prepare(statement)),
+  );
+  const e = { db, clock: () => seedTime };
+  const fingerprint = '1'.repeat(64);
+  const operation = await firstOperation(e, true, fingerprint);
+  const expires = e.clock() + 600_000;
+  await e.db.batch([
+    e.db
+      .prepare(
+        'INSERT INTO r10_first_operation(singleton,nasa_until,nasa_profile_b_until) VALUES(1,?,?)',
+      )
+      .bind(expires, expires),
+  ]);
+  expect(await operation.startNasa()).toBeNull();
+  await e.db
+    .prepare(
+      'INSERT INTO r02_grants(source_id,lane,fingerprint,deadline,origin,paths,kind) VALUES(?,?,?,?,?,?,?)',
+    )
+    .bind(
+      'nasa',
+      'astronomy',
+      fingerprint,
+      expires,
+      'https://www.nasa.gov',
+      '["/news-release/feed/"]',
+      'news',
+    )
+    .run();
+  expect(
+    (await Promise.all([operation.startNasa(), operation.startNasa()])).sort(),
+  ).toEqual([1, null]);
+  expect(await operation.reserveNasaRequest(1)).toBe(true);
+  expect(await operation.pinNasaRobots('2'.repeat(64))).toBe(true);
+  expect(await operation.reserveNasaRequest(2)).toBe(true);
+  const id = await operation.receiptId();
+  if (!id) throw Error('missing-stage-receipt');
+  const at = e.clock();
+  const pair = await crypto.subtle.generateKey('Ed25519', false, [
+    'sign',
+    'verify',
+  ]);
+  if (!('publicKey' in pair)) throw Error('missing-key');
+  const keys = new Map([
+    [
+      'staging-key',
+      {
+        key: pair.publicKey,
+        lane: 'astronomy' as const,
+        notBefore: at,
+        notAfter: expires,
+      },
+    ],
+  ]);
+  const capture = {
+    ...firstNasaScope,
+    id,
+    approval: fingerprint,
+    fetchedAt: at,
+    contentType: 'application/rss+xml',
+    content: `<rss version="2.0"><channel><title>Local test</title><item><guid>stage-1</guid><title>Stage article</title><link>https://www.nasa.gov/news-release/stage-1/</link><description>Local verification data.</description><pubDate>${new Date(at - 3600_000).toUTCString()}</pubDate></item></channel></rss>`,
+  };
+  const store = new IsolatedCollectionStore(e.db, operation);
+  const fixtureSignature = await sealCapture(
+    capture,
+    'staging-key',
+    pair.privateKey,
+    at,
+  );
+  expect(await store.receive(fixtureSignature, keys, at)).toBe(
+    'invalid-signature',
+  );
+  const signature = await sealCapture(
+    capture,
+    'staging-key',
+    pair.privateKey,
+    at,
+    stagingScienceAudience,
+  );
+  expect(await store.receive(signature, keys, at)).toBe('accepted');
+  expect(await store.receive(signature, keys, at)).toBe('duplicate');
+  const observe = () => ({
+    ...observation(e.clock()),
+    provenance: 'cloudflare' as const,
+  });
+  const nasa = scienceSourceCandidates.find((source) => source.id === 'nasa')!;
+  const quarantine = new ScienceQuarantine(e.db, e.clock, operation);
+  const target = {
+    ...firstNasaScope,
+    initialUrl: firstNasaScope.url,
+    profile: nasa.profile,
+  };
+  expect(
+    await quarantine.consume(
+      id,
+      target,
+      observe(),
+      AbortSignal.timeout(10_000),
+    ),
+  ).toMatchObject({ state: 'quarantined', changed: 1 });
+  const catalog = new AstronomyCatalog(e.db, observe, e.clock, operation);
+  const studio = new EditorialStudio(
+    e.db,
+    catalog,
+    observe,
+    e.clock,
+    undefined,
+    operation,
+  );
+  expect(
+    await catalog.allowSource({
+      id: 'nasa',
+      version: fingerprint,
+      validUntil: new Date(expires).toISOString(),
+      classes: [nasa.profile.sourceClass],
+    }),
+  ).toBe(true);
+  expect(await studio.budget()).toBe(true);
+  const item = await e.db
+    .prepare('SELECT id FROM r03_item WHERE source_id=?')
+    .bind('nasa')
+    .first<string>('id');
+  if (!item) throw Error('missing-stage-item');
+  expect(
+    await catalog.ingest(
+      item,
+      {
+        titleJa: '合成ニュース',
+        summaryJa: '隔離環境の検証資料です。',
+        textOrigin: 'original-editorial',
+      },
+      { revision: 0, epoch: 0 },
+    ),
+  ).toMatchObject({ state: 'saved' });
+  await e.db
+    .prepare("UPDATE r02_grants SET revoked=1 WHERE source_id='nasa'")
+    .run();
+  expect(await operation.receiptId()).toBeNull();
+  expect(await studio.budget()).toBe(false);
+  expect(await operation.reserveNasaRequest(2)).toBe(false);
+}, 20_000);
 
 it.each([
   'approved',
