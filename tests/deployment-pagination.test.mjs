@@ -21,7 +21,11 @@ describe('current deployment is an explicit bounded read, not a complete resourc
     });
   it('reads the documented current first deployment after the history exceeds ten entries', async () => {
     const fetcher = vi.fn(async () => response());
-    const api = cloudflareClient('synthetic-auth', 'a'.repeat(32), fetcher);
+    const api = cloudflareClient(
+      'synthetic-auth',
+      '1514f5aa90cda572796a699965567bee',
+      fetcher,
+    );
     const result = await api(
       'GET',
       latestDeploymentPath('astro-events-jp-staging'),
@@ -36,8 +40,10 @@ describe('current deployment is an explicit bounded read, not a complete resourc
     '/d1/database',
     '/workers/scripts/astro-events-jp-staging/deployments',
   ])('still rejects incomplete inventory %s', async (suffix) => {
-    const api = cloudflareClient('synthetic-auth', 'a'.repeat(32), async () =>
-      response(),
+    const api = cloudflareClient(
+      'synthetic-auth',
+      '1514f5aa90cda572796a699965567bee',
+      async () => response(),
     );
     await expect(api('GET', suffix)).rejects.toThrow('Inventory pagination');
   });
@@ -49,7 +55,7 @@ describe('current deployment is an explicit bounded read, not a complete resourc
     ]) {
       const api = cloudflareClient(
         'synthetic-auth',
-        'a'.repeat(32),
+        '1514f5aa90cda572796a699965567bee',
         async () => result,
       );
       await expect(
@@ -59,7 +65,11 @@ describe('current deployment is an explicit bounded read, not a complete resourc
   });
   it('does not admit arbitrary resources, query parameters or write requests through the bounded path', async () => {
     const fetcher = vi.fn();
-    const api = cloudflareClient('synthetic-auth', 'a'.repeat(32), fetcher);
+    const api = cloudflareClient(
+      'synthetic-auth',
+      '1514f5aa90cda572796a699965567bee',
+      fetcher,
+    );
     expect(() => latestDeploymentPath('other-project')).toThrow(
       'INVALID_DEPLOYMENT_TARGET',
     );

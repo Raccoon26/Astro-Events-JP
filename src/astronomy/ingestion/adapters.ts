@@ -168,7 +168,9 @@ function apod(v: unknown): Batch {
         image:
           row.media_type === 'image'
             ? {
-                url: row.hdurl ?? row.url,
+                url: row.url,
+                originalUrl: row.hdurl,
+                pageUrl: url,
                 credit: row.copyright,
                 licenseHint: row.copyright ? 'copyrighted' : null,
               }
@@ -206,6 +208,7 @@ function nasaLibrary(v: unknown): Batch {
       image: preview
         ? {
             url: preview.href,
+            pageUrl: 'https://images.nasa.gov/details/' + data.nasa_id,
             credit: data.secondary_creator ?? data.photographer,
             observatory: data.center,
           }
@@ -301,26 +304,35 @@ function html(body: string): Batch {
     (node) => node.attribs.rel?.toLowerCase() === 'canonical',
   );
   if (canonical.length !== 1 || !canonical[0]?.attribs.href) invalid();
+  const page = canonical[0].attribs.href;
+  function articleTime(property: 'datePublished' | 'dateModified') {
+    const times = all(`article time[itemprop~="${property}"][datetime]`);
+    if (times.length === 1) return times[0]?.attribs.datetime;
+    return undefined;
+  }
   const title = meta.get('og:title') ?? meta.get('citation_title');
   const summary = meta.get('description') ?? meta.get('og:description');
   return {
     next: null,
     items: [
       {
-        url: canonical[0].attribs.href,
+        url: page,
         key: meta.get('citation_doi'),
         title,
         original: summary,
         published:
           meta.get('article:published_time') ??
-          meta.get('citation_publication_date'),
-        modified: meta.get('article:modified_time'),
+          meta.get('citation_publication_date') ??
+          articleTime('datePublished'),
+        modified:
+          meta.get('article:modified_time') ?? articleTime('dateModified'),
         publisher: meta.get('citation_publisher') ?? meta.get('og:site_name'),
         language: first('html')?.attribs.lang,
         creators: [meta.get('author')],
         correction: meta.get('astro:correction'),
         image: {
-          url: meta.get('og:image'),
+          url: meta.get('og:image:secure_url') ?? meta.get('og:image'),
+          pageUrl: page,
           credit: meta.get('image:credit'),
           licenseHint: meta.get('dc.rights'),
           instrument: meta.get('image:instrument'),

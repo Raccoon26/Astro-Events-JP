@@ -191,7 +191,7 @@ it('isolates checkpointer errors and respects delayed retry before re-entering t
   ).not.toContain('fixture-key');
 });
 
-it('does not schedule with unknown usage or claim when CPU or wall admission refuses', async () => {
+it('does not schedule with unknown usage or claim past the wall admission bound', async () => {
   let probes = 0;
   const engine = generic(noop, () => ++probes * 2000);
   expect(await engine.tick(now, null)).toMatchObject({
@@ -201,10 +201,6 @@ it('does not schedule with unknown usage or claim when CPU or wall admission ref
   expect(await size('ops_jobs')).toBe(0);
   await engine.tick(now, snapshot());
   expect(await engine.advance(snapshot({ cpuP99Ms: 10 }))).toMatchObject({
-    state: 'deferred',
-    code: 'cpu-budget',
-  });
-  expect(await engine.advance(snapshot())).toMatchObject({
     state: 'deferred',
     code: 'wall-admission',
   });

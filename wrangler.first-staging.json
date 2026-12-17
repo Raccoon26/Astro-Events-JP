@@ -1,0 +1,43 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "astro-events-jp-staging",
+  "main": "src/staging.ts",
+  "account_id": "1514f5aa90cda572796a699965567bee",
+  "compatibility_date": "2026-11-11",
+  "workers_dev": true,
+  "send_metrics": false,
+  "vars": {
+    "APP_ENV": "staging",
+    "DEPLOYMENT_ENV": "staging",
+    "DATABASE_ENVIRONMENT": "staging",
+    "DATABASE_NAME": "astro-events-jp-staging",
+    "REPORTS_REPOSITORY": "Raccoon26/Astro-Events-JP-Reports",
+    "COLLECTION_ENABLED": "false",
+    "NOTIFICATIONS_ENABLED": "false",
+    "FIRST_STAGING_MODE": "off",
+    "FIRST_STAGING_ACCOUNT": "1514f5aa90cda572796a699965567bee",
+    "FIRST_STAGING_DATABASE_ID": "14a756a0-4721-482a-9021-47d237be6f02",
+    "FIRST_NASA_ENABLED": "false",
+    "FIRST_TELEGRAM_ENABLED": "false"
+  },
+  "triggers": { "crons": ["0 */3 * * *"] },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "astro-events-jp-staging",
+      "database_id": "14a756a0-4721-482a-9021-47d237be6f02",
+      "migrations_dir": "migrations"
+    }
+  ],
+  "analytics": { "binding": "ANALYTICS_SQL" },
+  "version_metadata": { "binding": "FIRST_STAGING_VERSION" },
+  "observability": {
+    "enabled": true,
+    "logs": {
+      "enabled": true,
+      "invocation_logs": true,
+      "head_sampling_rate": 1
+    },
+    "traces": { "enabled": true, "head_sampling_rate": 1 }
+  }
+}

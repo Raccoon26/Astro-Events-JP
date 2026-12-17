@@ -13,6 +13,97 @@ export function object(value: unknown): Record<string, unknown> {
   return value as Record<string, unknown>;
 }
 
+async function providerRequest(
+  fetcher: typeof fetch,
+  clock: () => number,
+  url: string,
+  init: RequestInit,
+  mutation: boolean,
+) {
+  try {
+    const r = await fetcher(url, {
+      ...init,
+      redirect: 'error',
+      signal: AbortSignal.timeout(7000),
+    });
+    if (
+      r.status === 429 ||
+      (r.status === 403 && r.headers.get('x-ratelimit-remaining') === '0')
+    )
+      throw new DeliveryFault(
+        'LIVE_PROVIDER_RATE_LIMIT',
+        false,
+        retryAfter(r.headers.get('retry-after'), clock()),
+      );
+    if (r.status >= 500 || r.status === 408 || r.status === 409)
+      throw new DeliveryFault('LIVE_PROVIDER_UNAVAILABLE', mutation);
+    if (r.status < 200 || r.status >= 300)
+      throw new DeliveryFault('LIVE_PROVIDER_REJECTED_' + r.status, false);
+    const reader = r.body?.getReader();
+    if (!reader) throw Error('INVALID_PROVIDER_RESPONSE');
+    const decoder = new TextDecoder('utf-8', {
+      fatal: true,
+      ignoreBOM: false,
+    });
+    let bytes = 0,
+      content = '';
+    while (true) {
+      const part = await reader.read();
+      if (part.done) break;
+      bytes += part.value.byteLength;
+      if (bytes > 2_000_000) {
+        await reader.cancel();
+        throw Error('PROVIDER_RESPONSE_LIMIT');
+      }
+      content += decoder.decode(part.value, { stream: true });
+    }
+    content += decoder.decode();
+    return {
+      status: r.status,
+      headers: r.headers,
+      json: JSON.parse(content) as unknown,
+    };
+  } catch (error) {
+    if (error instanceof DeliveryFault) throw error;
+    // Native fetch error causes may include a Telegram token in the URL.
+    throw new DeliveryFault('LIVE_RESPONSE_LOST_OR_INVALID', mutation);
+  }
+}
+
+async function telegramRequest(
+  token: string,
+  call: (
+    url: string,
+    init: RequestInit,
+    mutation: boolean,
+  ) => Promise<{ json: unknown }>,
+  method:
+    | 'getMe'
+    | 'getChat'
+    | 'getWebhookInfo'
+    | 'getUpdates'
+    | 'sendMessage'
+    | 'answerCallbackQuery',
+  payload: Record<string, unknown> = {},
+) {
+  const mutation = method === 'sendMessage' || method === 'answerCallbackQuery';
+  const endpoint = new URL(`${TELEGRAM}/bot${token}/${method}`);
+  if (!mutation)
+    for (const [key, value] of Object.entries(payload))
+      endpoint.searchParams.set(key, String(value));
+  const request = mutation
+    ? {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(payload),
+      }
+    : { method: 'GET' };
+  const result = object((await call(endpoint.href, request, mutation)).json);
+  if (result.ok !== true)
+    throw new DeliveryFault('TELEGRAM_RESULT_INVALID', mutation);
+  return result.result;
+}
+
 export interface TrialSecrets {
   botToken: string;
   botUsername: string;
@@ -21,6 +112,130 @@ export interface TrialSecrets {
   githubToken: string;
   reportsIssuesWriteAttested: boolean;
   exclusiveBotPolling: boolean;
+}
+
+export type PrivateTelegramIdentity = Pick<
+  TrialSecrets,
+  'botToken' | 'botUsername' | 'chatId' | 'userId'
+>;
+type CopyKeyboard = { text: string; copy_text: { text: string } }[][];
+
+export function privateTelegramBindingHash({
+  botUsername,
+  chatId,
+  userId,
+}: PrivateTelegramIdentity) {
+  return digest(JSON.stringify([botUsername.toLowerCase(), chatId, userId]));
+}
+
+/** A single copy part for a pre-approved article, using the existing private bot identity. */
+export class FirstArticleTelegram {
+  private confirmation: string | null = null;
+  constructor(
+    readonly operation: FirstOperation,
+    private readonly secrets: PrivateTelegramIdentity,
+    private readonly fetcher = globalThis.fetch,
+    private readonly clock = Date.now,
+  ) {
+    if (
+      !/^\d{5,16}:[A-Za-z0-9_-]{25,100}$/u.test(secrets.botToken) ||
+      !/^[a-zA-Z0-9_]{5,32}$/u.test(secrets.botUsername) ||
+      !/^[1-9]\d{0,15}$/u.test(secrets.chatId) ||
+      !Number.isSafeInteger(Number(secrets.chatId)) ||
+      secrets.chatId !== secrets.userId
+    )
+      throw Error('FIRST_TELEGRAM_PRIVATE_BINDING');
+  }
+
+  private call(
+    method: 'getMe' | 'getChat' | 'sendMessage',
+    payload?: Record<string, unknown>,
+  ) {
+    return telegramRequest(
+      this.secrets.botToken,
+      (url, init, mutation) =>
+        providerRequest(this.fetcher, this.clock, url, init, mutation),
+      method,
+      payload,
+    );
+  }
+
+  async confirm(delivery: string, hash: string, chatId: string) {
+    const binding = await privateTelegramBindingHash(this.secrets);
+    if (
+      chatId !== this.secrets.chatId ||
+      !(await this.operation.telegramActive(delivery, hash, binding))
+    )
+      return false;
+    const bot = object(await this.call('getMe'));
+    if (
+      !positive(bot.id) ||
+      bot.is_bot !== true ||
+      typeof bot.username !== 'string' ||
+      bot.username.toLowerCase() !== this.secrets.botUsername.toLowerCase()
+    )
+      return false;
+    const chat = object(await this.call('getChat', { chat_id: chatId }));
+    if (chat.type !== 'private' || String(chat.id) !== chatId) return false;
+    this.confirmation = `${delivery}:${hash}:${binding}`;
+    return true;
+  }
+
+  async send(
+    delivery: string,
+    hash: string,
+    owner: string,
+    chatId: string,
+    text: string,
+    keyboard?: CopyKeyboard,
+  ) {
+    const binding = await privateTelegramBindingHash(this.secrets);
+    const confirmation = this.confirmation;
+    this.confirmation = null;
+    if (
+      chatId !== this.secrets.chatId ||
+      !text ||
+      text.length > 4096 ||
+      (await digest(text)) !== hash ||
+      confirmation !== `${delivery}:${hash}:${binding}` ||
+      keyboard?.some(
+        (row) =>
+          row.length !== 1 ||
+          !row[0]!.copy_text.text ||
+          row[0]!.copy_text.text.length > 256,
+      ) ||
+      !(await this.operation.reserveTelegram(delivery, hash, binding, owner))
+    )
+      throw new DeliveryFault('FIRST_TELEGRAM_NOT_AUTHORIZED', false);
+    const message = object(
+      await this.call('sendMessage', {
+        chat_id: chatId,
+        text,
+        link_preview_options: { is_disabled: true },
+        ...(keyboard?.length
+          ? {
+              reply_markup: {
+                inline_keyboard: keyboard.map(([button]) => [
+                  {
+                    text: button!.text,
+                    copy_text: { text: button!.copy_text.text },
+                  },
+                ]),
+              },
+            }
+          : {}),
+      }),
+    );
+    const chat = object(message.chat);
+    if (
+      chat.type !== 'private' ||
+      String(chat.id) !== chatId ||
+      !positive(message.message_id) ||
+      message.text !== text
+    )
+      throw new DeliveryFault('TELEGRAM_RECEIPT_MISMATCH', true);
+    return String(message.message_id);
+  }
 }
 
 export class LiveTrialProviders {
@@ -56,86 +271,18 @@ export class LiveTrialProviders {
   private async request(url: string, init: RequestInit, mutation: boolean) {
     if (++this.count > this.budget)
       throw new DeliveryFault('LIVE_TRIAL_REQUEST_BUDGET', false);
-    try {
-      const r = await this.fetcher(url, {
-        ...init,
-        redirect: 'error',
-        signal: AbortSignal.timeout(7000),
-      });
-      if (
-        r.status === 429 ||
-        (r.status === 403 && r.headers.get('x-ratelimit-remaining') === '0')
-      )
-        throw new DeliveryFault(
-          'LIVE_PROVIDER_RATE_LIMIT',
-          false,
-          retryAfter(r.headers.get('retry-after'), this.clock()),
-        );
-      if (r.status >= 500 || r.status === 408 || r.status === 409)
-        throw new DeliveryFault('LIVE_PROVIDER_UNAVAILABLE', mutation);
-      if (r.status < 200 || r.status >= 300)
-        throw new DeliveryFault('LIVE_PROVIDER_REJECTED_' + r.status, false);
-      const reader = r.body?.getReader();
-      if (!reader) throw Error('INVALID_PROVIDER_RESPONSE');
-      const decoder = new TextDecoder('utf-8', {
-        fatal: true,
-        ignoreBOM: false,
-      });
-      let bytes = 0,
-        content = '';
-      while (true) {
-        const part = await reader.read();
-        if (part.done) break;
-        bytes += part.value.byteLength;
-        if (bytes > 2_000_000) {
-          await reader.cancel();
-          throw Error('PROVIDER_RESPONSE_LIMIT');
-        }
-        content += decoder.decode(part.value, { stream: true });
-      }
-      content += decoder.decode();
-      return {
-        status: r.status,
-        headers: r.headers,
-        json: JSON.parse(content) as unknown,
-      };
-    } catch (error) {
-      if (error instanceof DeliveryFault) throw error;
-      // Native fetch error causes may include a Telegram token in the URL.
-      throw new DeliveryFault('LIVE_RESPONSE_LOST_OR_INVALID', mutation);
-    }
+    return providerRequest(this.fetcher, this.clock, url, init, mutation);
   }
-  private async telegram(
-    method:
-      | 'getMe'
-      | 'getChat'
-      | 'getWebhookInfo'
-      | 'getUpdates'
-      | 'sendMessage'
-      | 'answerCallbackQuery',
-    payload: Record<string, unknown> = {},
+  private telegram(
+    method: Parameters<typeof telegramRequest>[2],
+    payload?: Record<string, unknown>,
   ) {
-    const mutation =
-      method === 'sendMessage' || method === 'answerCallbackQuery';
-    const endpoint = new URL(
-      `${TELEGRAM}/bot${this.secrets.botToken}/${method}`,
+    return telegramRequest(
+      this.secrets.botToken,
+      this.request.bind(this),
+      method,
+      payload,
     );
-    if (!mutation)
-      for (const [key, value] of Object.entries(payload))
-        endpoint.searchParams.set(key, String(value));
-    const request = mutation
-      ? {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify(payload),
-        }
-      : { method: 'GET' };
-    const result = object(
-      (await this.request(endpoint.href, request, mutation)).json,
-    );
-    if (result.ok !== true)
-      throw new DeliveryFault('TELEGRAM_RESULT_INVALID', mutation);
-    return result.result;
   }
   private github(path: string, body?: { title: string; body: string }) {
     return this.request(
@@ -330,3 +477,6 @@ export class LiveTrialProviders {
       throw new DeliveryFault('TELEGRAM_ACK_UNCERTAIN', true);
   }
 }
+
+import { digest } from '../collection/text';
+import type { FirstOperation } from '../release/first-operation';

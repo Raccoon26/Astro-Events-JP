@@ -1,26 +1,13 @@
 import { CRON } from '../operations/policy';
 
 import { maxTrialRequests, maxTrialRuns } from './trial-limits';
+import { defaultTrialSlotMs, trialSchemaFor } from './trial-schema';
+
+export { trialSchemaFor } from './trial-schema';
+export const trialSchema = trialSchemaFor(false);
 
 const workMs = 30_000;
 const maxDelayMs = 5 * 60_000;
-const slotMs = 3 * 60 * 60_000;
-
-/** Dedicated trial D1 schema. Kept outside the application's migrations. */
-export const trialSchema = trialSchemaFor(false);
-
-export function trialSchemaFor(exactMinute: boolean) {
-  return [
-    `CREATE TABLE r10br2_control (id INTEGER PRIMARY KEY CHECK(id=1),
-    stopped INTEGER NOT NULL CHECK(stopped IN (0,1)))`,
-    `CREATE TABLE r10br2_slots (
-    ordinal INTEGER PRIMARY KEY CHECK(ordinal BETWEEN 1 AND ${maxTrialRuns}),
-    scheduled_at INTEGER NOT NULL UNIQUE CHECK(scheduled_at>0 AND scheduled_at%${exactMinute ? 60_000 : slotMs}=0),
-    started_at INTEGER,
-    finished INTEGER NOT NULL DEFAULT 0 CHECK(finished IN (0,1)),
-    requests INTEGER NOT NULL DEFAULT 0 CHECK(requests BETWEEN 0 AND ${maxTrialRequests}))`,
-  ] as const;
-}
 
 type TrialBinding = { TRIAL_DB?: D1Database };
 export type TrialRun = {
@@ -35,7 +22,7 @@ export function createTrialWorker(
   collect?: (run: TrialRun) => Promise<void>,
   clock = Date.now,
   matchesSchedule = (event: { cron: string; scheduledTime: number }) =>
-    event.cron === CRON && event.scheduledTime % slotMs === 0,
+    event.cron === CRON && event.scheduledTime % defaultTrialSlotMs === 0,
 ): ExportedHandler<TrialBinding> {
   return {
     fetch: () => new Response(null, { status: 404 }),

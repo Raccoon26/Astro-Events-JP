@@ -158,7 +158,7 @@ export function assess(
     iso(at).slice(0, 10) !== utcDay ||
     !metric(evidence.cronTriggers) ||
     !Number.isInteger(evidence.cronTriggers) ||
-    !metric(evidence.cpuP99Ms) ||
+    (evidence.cpuP99Ms !== null && !metric(evidence.cpuP99Ms)) ||
     !metric(evidence.projectDatabaseBytes) ||
     evidence.projectDatabaseBytes > evidence.databaseBytes ||
     !metric(evidence.telemetry) ||
@@ -176,8 +176,7 @@ export function assess(
     return { allowed: false, code: 'metrics-unavailable', utcDay } as const;
   if (evidence.cronTriggers > 5 || cost.subrequests > 50)
     return { allowed: false, code: 'platform-limit', utcDay } as const;
-  if (evidence.cpuP99Ms >= 10 || (!priority && evidence.cpuP99Ms >= 8))
-    return { allowed: false, code: 'cpu-budget', utcDay } as const;
+  // The platform enforces per-invocation CPU. Historical P99 is telemetry.
   const limits: Reserved = {
     ...DAILY_BUDGET,
     databaseBytes: 4000000000,
@@ -188,9 +187,7 @@ export function assess(
   if (project > DAILY_BUDGET.databaseBytes)
     return { allowed: false, code: 'project-storage', utcDay } as const;
   let warning =
-    evidence.cronTriggers >= 4 ||
-    evidence.cpuP99Ms >= 8 ||
-    project >= 0.8 * DAILY_BUDGET.databaseBytes;
+    evidence.cronTriggers >= 4 || project >= 0.8 * DAILY_BUDGET.databaseBytes;
   for (const key of Object.keys(limits) as (keyof Reserved)[]) {
     // Reservations are added even if some use has reached the provider aggregate.
     const spent = evidence[key]! + prior[key] + cost[key];

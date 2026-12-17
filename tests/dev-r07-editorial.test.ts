@@ -2,13 +2,23 @@ import { randomBytes } from 'node:crypto';
 import { readdirSync, readFileSync } from 'node:fs';
 import { convertV4MiniflareOptions, Miniflare } from 'miniflare';
 import { afterEach, expect, it } from 'vitest';
+import { grant } from '../app/r07-local/fixtures';
 import {
+  observation,
   openFixture,
   sample,
   seedOne,
   seedTime,
 } from '../app/r07-local/runtime';
+import { catalogFixtureSchema } from '../src/astronomy/catalog/schema';
+import { emptyInput } from '../src/astronomy/catalog/science';
+import { AstronomyCatalog } from '../src/astronomy/catalog/store';
 import { contentKinds } from '../src/astronomy/contracts';
+import {
+  ScienceQuarantine,
+  scienceFixtureSchema,
+} from '../src/astronomy/ingestion/quarantine';
+import { scienceSourceCandidates } from '../src/astronomy/ingestion/sources';
 import { digest } from '../src/collection/text';
 import { workshop } from '../src/editorial/api';
 import { planX } from '../src/editorial/compose';
@@ -17,12 +27,37 @@ import {
   readMemberPreferences,
   readPreferences,
 } from '../src/editorial/preferences';
+import { studioSchema } from '../src/editorial/schema';
 import { EditorialStudio } from '../src/editorial/studio';
+import {
+  FirstArticleTelegram,
+  privateTelegramBindingHash,
+} from '../src/notifications/live-providers';
 import { validateLength } from '../src/posts/length';
 import { PostStore } from '../src/posts/store';
 import { D1SourceRegistry } from '../src/registry';
+import { FirstOperation, firstNasaScope } from '../src/release/first-operation';
+import {
+  sealCapture,
+  stagingScienceAudience,
+} from '../src/unattended/envelope';
+import {
+  approvalFingerprint,
+  ScheduledCollector,
+} from '../src/unattended/runner';
+import {
+  fixtureSchema,
+  IsolatedCollectionStore,
+} from '../src/unattended/store';
+import { readFirstNasaRss } from '../src/unattended/trial-transport';
 import { VerificationStore } from '../src/verification/store';
-import { NOW, usage } from './collection-fixtures';
+import {
+  approvalFixture,
+  fixtureTransport,
+  NOW,
+  sourceFixture,
+  usage,
+} from './collection-fixtures';
 import { verificationFixture } from './verification-fixtures';
 
 const running: Miniflare[] = [];
@@ -113,6 +148,802 @@ async function queued(env: Fixture, id = 'r07-fact') {
   expect(batch?.parts.map((p) => p.part)).toEqual(['copy', 'management']);
   return { draft, copy: batch!.parts[0]!.id, manage: batch!.parts[1]!.id };
 }
+
+async function firstOperation(
+  e: Pick<Fixture, 'db' | 'clock'>,
+  metered = true,
+  sourceApproval?: string,
+) {
+  await e.db
+    .prepare(`CREATE TABLE deployment_identity (
+    singleton INTEGER PRIMARY KEY, environment TEXT, database_name TEXT, schema_version INTEGER)`)
+    .run();
+  await e.db
+    .prepare(
+      "INSERT INTO deployment_identity VALUES(1,'staging','astro-events-jp-staging',2)",
+    )
+    .run();
+  await e.db.prepare(readFileSync('staging/first-operation.sql', 'utf8')).run();
+  const overhead = {
+    requests: 1,
+    reads: 100,
+    writes: 20,
+    databaseBytes: 1024,
+    telemetry: 8192,
+    subrequests: 1,
+  };
+  return new FirstOperation(
+    e.db,
+    {
+      account: '1514f5aa90cda572796a699965567bee',
+      databaseId: '14a756a0-4721-482a-9021-47d237be6f02',
+    },
+    () =>
+      metered ? { ...observation(e.clock()), provenance: 'cloudflare' } : null,
+    { migration: overhead, supervision: overhead, cleanup: overhead },
+    e.clock,
+    sourceApproval,
+  );
+}
+
+it('admits only the staged signature and reserved NASA receipt through the non-fixture science stores', async () => {
+  const runtime = new Miniflare(
+    convertV4MiniflareOptions({
+      modules: true,
+      script:
+        'export default {fetch(){return new Response(null,{status:404})}}',
+      d1Databases: ['STAGING_SCIENCE'],
+      host: '127.0.0.1',
+      port: 0,
+    }),
+  );
+  running.push(runtime);
+  const db = await runtime.getD1Database('STAGING_SCIENCE');
+  await db.batch(
+    [
+      ...fixtureSchema,
+      ...scienceFixtureSchema,
+      ...catalogFixtureSchema,
+      ...studioSchema,
+    ]
+      .filter((statement) => !statement.startsWith('INSERT INTO '))
+      .map((statement) => db.prepare(statement)),
+  );
+  const e = { db, clock: () => seedTime };
+  const fingerprint = '1'.repeat(64);
+  const operation = await firstOperation(e, true, fingerprint);
+  const expires = e.clock() + 600_000;
+  await e.db.batch([
+    e.db
+      .prepare(
+        'INSERT INTO r10_first_operation(singleton,nasa_until,nasa_profile_b_until) VALUES(1,?,?)',
+      )
+      .bind(expires, expires),
+  ]);
+  expect(await operation.startNasa()).toBeNull();
+  await e.db
+    .prepare(
+      'INSERT INTO r02_grants(source_id,lane,fingerprint,deadline,origin,paths,kind) VALUES(?,?,?,?,?,?,?)',
+    )
+    .bind(
+      'nasa',
+      'astronomy',
+      fingerprint,
+      expires,
+      'https://www.nasa.gov',
+      '["/news-release/feed/"]',
+      'news',
+    )
+    .run();
+  expect(
+    (await Promise.all([operation.startNasa(), operation.startNasa()])).sort(),
+  ).toEqual([1, null]);
+  expect(await operation.reserveNasaRequest(1)).toBe(true);
+  expect(await operation.pinNasaRobots('2'.repeat(64))).toBe(true);
+  expect(await operation.reserveNasaRequest(2)).toBe(true);
+  const id = await operation.receiptId();
+  if (!id) throw Error('missing-stage-receipt');
+  const at = e.clock();
+  const pair = await crypto.subtle.generateKey('Ed25519', false, [
+    'sign',
+    'verify',
+  ]);
+  if (!('publicKey' in pair)) throw Error('missing-key');
+  const keys = new Map([
+    [
+      'staging-key',
+      {
+        key: pair.publicKey,
+        lane: 'astronomy' as const,
+        notBefore: at,
+        notAfter: expires,
+      },
+    ],
+  ]);
+  const capture = {
+    ...firstNasaScope,
+    id,
+    approval: fingerprint,
+    fetchedAt: at,
+    contentType: 'application/rss+xml',
+    content: `<rss version="2.0"><channel><title>Local test</title><item><guid>stage-1</guid><title>Stage article</title><link>https://www.nasa.gov/news-release/stage-1/</link><description>Local verification data.</description><pubDate>${new Date(at - 3600_000).toUTCString()}</pubDate></item></channel></rss>`,
+  };
+  const store = new IsolatedCollectionStore(e.db, operation);
+  const fixtureSignature = await sealCapture(
+    capture,
+    'staging-key',
+    pair.privateKey,
+    at,
+  );
+  expect(await store.receive(fixtureSignature, keys, at)).toBe(
+    'invalid-signature',
+  );
+  const signature = await sealCapture(
+    capture,
+    'staging-key',
+    pair.privateKey,
+    at,
+    stagingScienceAudience,
+  );
+  expect(await store.receive(signature, keys, at)).toBe('accepted');
+  expect(await store.receive(signature, keys, at)).toBe('duplicate');
+  const observe = () => ({
+    ...observation(e.clock()),
+    provenance: 'cloudflare' as const,
+  });
+  const nasa = scienceSourceCandidates.find((source) => source.id === 'nasa')!;
+  const quarantine = new ScienceQuarantine(e.db, e.clock, operation);
+  const target = {
+    ...firstNasaScope,
+    initialUrl: firstNasaScope.url,
+    profile: nasa.profile,
+  };
+  expect(
+    await quarantine.consume(
+      id,
+      target,
+      observe(),
+      AbortSignal.timeout(10_000),
+    ),
+  ).toMatchObject({ state: 'quarantined', changed: 1 });
+  const catalog = new AstronomyCatalog(e.db, observe, e.clock, operation);
+  const studio = new EditorialStudio(
+    e.db,
+    catalog,
+    observe,
+    e.clock,
+    undefined,
+    operation,
+  );
+  expect(
+    await catalog.allowSource({
+      id: 'nasa',
+      version: fingerprint,
+      validUntil: new Date(expires).toISOString(),
+      classes: [nasa.profile.sourceClass],
+    }),
+  ).toBe(true);
+  expect(await studio.budget()).toBe(true);
+  const item = await e.db
+    .prepare('SELECT id FROM r03_item WHERE source_id=?')
+    .bind('nasa')
+    .first<string>('id');
+  if (!item) throw Error('missing-stage-item');
+  expect(
+    await catalog.ingest(
+      item,
+      {
+        titleJa: '合成ニュース',
+        summaryJa: '隔離環境の検証資料です。',
+        textOrigin: 'original-editorial',
+      },
+      { revision: 0, epoch: 0 },
+    ),
+  ).toMatchObject({ state: 'saved' });
+  await e.db
+    .prepare("UPDATE r02_grants SET revoked=1 WHERE source_id='nasa'")
+    .run();
+  expect(await operation.receiptId()).toBeNull();
+  expect(await studio.budget()).toBe(false);
+  expect(await operation.reserveNasaRequest(2)).toBe(false);
+}, 20_000);
+
+it.each([
+  'approved',
+  'no-risk-approval',
+  'no-metrics',
+  'dns-change',
+  'redirect',
+])(
+  'fences the first NASA Profile B cycle (%s)',
+  async (mode) => {
+    const e = await fixture();
+    const operation = await firstOperation(e, mode !== 'no-metrics');
+    const expires = e.clock() + 600_000;
+    await e.db
+      .prepare(
+        'INSERT INTO r10_first_operation(singleton,nasa_until,nasa_profile_b_until) VALUES(1,?,?)',
+      )
+      .bind(expires, mode === 'no-risk-approval' ? null : expires)
+      .run();
+    const https: string[] = [];
+    let dnsCalls = 0;
+    const mock = (async (input: Request | URL | string) => {
+      if (input instanceof Request) {
+        expect(input.method).toBe('GET');
+        expect(input.redirect).toBe('manual');
+        const path = new URL(input.url);
+        expect(path.origin).toBe('https://www.nasa.gov');
+        https.push(path.pathname);
+        if (path.pathname === '/robots.txt')
+          return mode === 'redirect'
+            ? Response.redirect('https://www.nasa.gov/robots-old.txt')
+            : new Response('User-agent: *\nAllow: /news-release/feed/\n');
+        expect(path.pathname).toBe('/news-release/feed/');
+        return new Response('<rss/>', {
+          headers: { 'Content-Type': 'application/rss+xml' },
+        });
+      }
+      const query = new URL(input);
+      expect(query.origin).toBe('https://cloudflare-dns.com');
+      expect(query.searchParams.get('name')).toBe('www.nasa.gov');
+      const type = Number(query.searchParams.get('type'));
+      const question = { name: 'www.nasa.gov.', type };
+      dnsCalls++;
+      return Response.json(
+        {
+          Status: 0,
+          TC: false,
+          Question: [question],
+          ...(type === 1
+            ? {
+                Answer: [
+                  {
+                    ...question,
+                    data:
+                      mode === 'dns-change' && dnsCalls > 2
+                        ? '1.1.1.2'
+                        : '1.1.1.1',
+                  },
+                ],
+              }
+            : {}),
+        },
+        { headers: { 'Content-Type': 'application/dns-json' } },
+      );
+    }) as typeof fetch;
+    const signal = AbortSignal.timeout(15_000);
+    const read = readFirstNasaRss(operation, signal, mock);
+    if (mode === 'approved') {
+      expect(await read).toMatchObject({ text: '<rss/>' });
+      await expect(readFirstNasaRss(operation, signal, mock)).rejects.toThrow(
+        'policy-changed',
+      );
+      expect(https).toEqual(['/robots.txt', '/news-release/feed/']);
+      expect(dnsCalls).toBe(8);
+    } else {
+      await expect(read).rejects.toThrow(
+        mode === 'dns-change'
+          ? 'dns-protection-unavailable'
+          : mode === 'redirect'
+            ? 'unsafe-redirect'
+            : mode === 'no-metrics'
+              ? 'FIRST_OPERATION_BUDGET'
+              : 'policy-changed',
+      );
+      expect(https).toEqual(
+        mode === 'dns-change' || mode === 'redirect' ? ['/robots.txt'] : [],
+      );
+      if (mode === 'dns-change' || mode === 'redirect') {
+        expect(
+          await e.db
+            .prepare('SELECT stopped FROM r10_first_operation')
+            .first('stopped'),
+        ).toBe(1);
+      }
+    }
+  },
+  20_000,
+);
+
+it.each(['receipt', 'uncertain', 'no-approval'])(
+  'allows only the approved first private Telegram copy (%s)',
+  async (mode) => {
+    const e = await fixture();
+    await seedOne(e.catalog, sample('fact'));
+    await e.delivery.preferences('reader-a', '1100', pref(), 0);
+    const { copy, manage } = await queued(e);
+    const operation = await firstOperation(e);
+    const secrets = {
+      botToken: '12345:' + 'a'.repeat(28),
+      botUsername: 'fixture_astronomy_bot',
+      chatId: '1100',
+      userId: '1100',
+    };
+    const hash = await e.db
+      .prepare('SELECT body_hash FROM r07_outbox WHERE id=?')
+      .bind(copy)
+      .first<string>('body_hash');
+    await e.db
+      .prepare(
+        'INSERT INTO r10_first_operation(singleton,telegram_until,telegram_delivery,telegram_body_hash,telegram_binding_hash) VALUES(1,?,?,?,?)',
+      )
+      .bind(
+        mode === 'no-approval' ? null : e.clock() + 600_000,
+        copy,
+        hash,
+        await privateTelegramBindingHash(secrets),
+      )
+      .run();
+    const calls: string[] = [];
+    const mock = (async (input: URL | string, init: RequestInit) => {
+      const url = new URL(input);
+      expect(url.origin).toBe('https://api.telegram.org');
+      const method = url.pathname.split('/').at(-1)!;
+      calls.push(method);
+      if (method === 'getMe')
+        return Response.json({
+          ok: true,
+          result: { id: 5, is_bot: true, username: secrets.botUsername },
+        });
+      if (method === 'getChat')
+        return Response.json({
+          ok: true,
+          result: { id: 1100, type: 'private' },
+        });
+      expect(method).toBe('sendMessage');
+      const payload = JSON.parse(String(init.body));
+      expect(payload.chat_id).toBe('1100');
+      expect(payload).not.toHaveProperty('photo');
+      if (mode === 'uncertain') throw Error('response lost');
+      return Response.json({
+        ok: true,
+        result: {
+          chat: { type: 'private', id: 1100 },
+          message_id: 7,
+          text: payload.text,
+        },
+      });
+    }) as typeof fetch;
+    const wire = new FirstArticleTelegram(operation, secrets, mock, e.clock);
+    expect(await e.delivery.dispatchFirstArticle(manage, wire)).toMatchObject({
+      state: 'unchanged',
+    });
+    const outcome = await e.delivery.dispatchFirstArticle(copy, wire);
+    expect(outcome.state).toBe(
+      mode === 'receipt' ? 'sent' : mode === 'uncertain' ? 'uncertain' : 'held',
+    );
+    expect(await e.delivery.dispatchFirstArticle(copy, wire)).toMatchObject({
+      state: 'unchanged',
+    });
+    expect(calls).toEqual(
+      mode === 'no-approval' ? [] : ['getMe', 'getChat', 'sendMessage'],
+    );
+    if (mode === 'uncertain') {
+      expect(
+        await e.db
+          .prepare('SELECT next_attempt FROM r07_outbox WHERE id=?')
+          .bind(copy)
+          .first('next_attempt'),
+      ).toBeNull();
+      expect(
+        await e.db
+          .prepare('SELECT stopped FROM r10_first_operation')
+          .first('stopped'),
+      ).toBe(1);
+    }
+  },
+  25_000,
+);
+
+async function nasaIntake(e: Fixture, feed: () => Response) {
+  const candidate = scienceSourceCandidates.find(({ id }) => id === 'nasa');
+  if (!candidate) throw Error('NASA_CANDIDATE_MISSING');
+  const { profile } = candidate;
+  const sourceUrl = new URL(profile.documentPaths[0]!, profile.documentOrigin);
+  const at = new Date(seedTime).toISOString();
+  const expires = new Date(seedTime + 6 * 86_400_000).toISOString();
+  const source = {
+    ...sourceFixture('rss'),
+    id: candidate.id,
+    officialUrl: sourceUrl.href,
+    allowedHosts: [sourceUrl.hostname],
+    checkedAt: at,
+    termsReviewedAt: at,
+    robotsCheckedAt: at,
+    minIntervalSeconds: candidate.minimumIntervalHours * 3600,
+  };
+  const robots = 'User-agent: *\nAllow: /news-release/feed/\n';
+  const approval = {
+    ...approvalFixture(source),
+    reviewedAt: at,
+    expiresAt: expires,
+    scopePaths: [sourceUrl.pathname],
+    robotsDigest: await digest(robots),
+    robotsAbsenceApproved: false,
+    minIntervalSeconds: source.minIntervalSeconds,
+  };
+  const snapshot = { source, approval };
+  const fingerprint = await approvalFingerprint(snapshot);
+  const target = {
+    sourceId: source.id,
+    lane: 'astronomy',
+    kind: 'news',
+  } as const;
+  await e.db
+    .prepare(
+      'INSERT INTO r02_grants (source_id,lane,fingerprint,deadline,origin,paths,kind) VALUES (?,?,?,?,?,?,?)',
+    )
+    .bind(
+      source.id,
+      target.lane,
+      fingerprint,
+      Date.parse(expires),
+      sourceUrl.origin,
+      JSON.stringify(approval.scopePaths),
+      target.kind,
+    )
+    .run();
+
+  const calls: string[] = [];
+  const store = new IsolatedCollectionStore(e.db);
+  const runner = new ScheduledCollector(
+    store,
+    async (id) => (id === source.id ? snapshot : null),
+    fixtureTransport((url) => {
+      e.advance(e.clock() + 1100);
+      if (url.href === `${sourceUrl.origin}/robots.txt`)
+        return new Response(robots, {
+          headers: { 'Content-Type': 'text/plain' },
+        });
+      expect(url.href).toBe(sourceUrl.href);
+      return feed();
+    }, calls),
+    e.clock,
+    { maxRequests: 2, maxRedirects: 0, maxRetries: 0 },
+  );
+  const signal = AbortSignal.timeout(30_000);
+  const run = (slot: number) =>
+    runner.tick(target, slot, observation(e.clock()), signal);
+  return {
+    calls,
+    expires,
+    fingerprint,
+    profile,
+    run,
+    signal,
+    sourceUrl,
+    store,
+    target,
+  };
+}
+
+it('takes a synthetic NASA RSS capture to one consented Telegram copy with no live requests', async () => {
+  const e = await fixture();
+  const articleUrl = 'https://www.nasa.gov/news-release/isolated-fixture/';
+  const published = '2026-12-05T00:00:00.000Z';
+  const nasa = await nasaIntake(
+    e,
+    () =>
+      new Response(
+        `<rss version="2.0"><channel><title>NASA fixture</title><item><guid>isolated-fixture</guid><title>Fixture article</title><link>${articleUrl}</link><description>Synthetic release, never fetched from NASA.</description><pubDate>${new Date(published).toUTCString()}</pubDate></item></channel></rss>`,
+        { headers: { 'Content-Type': 'application/rss+xml; charset=utf-8' } },
+      ),
+  );
+  const result = await nasa.run(seedTime);
+  expect(result).toMatchObject({ state: 'captured', requests: 2 });
+  if (result.state !== 'captured') throw Error('NASA_CAPTURE_MISSING');
+  expect(nasa.calls).toEqual([
+    `${nasa.sourceUrl.origin}/robots.txt`,
+    nasa.sourceUrl.href,
+  ]);
+  const capture = await nasa.store.capture(result.captureId, e.clock());
+  if (!capture) throw Error('NASA_CAPTURE_MISSING');
+  const key = await crypto.subtle.generateKey('Ed25519', false, [
+    'sign',
+    'verify',
+  ]);
+  if (!('publicKey' in key)) throw Error('NASA_FIXTURE_KEY_PAIR_MISSING');
+  const keys = new Map([
+    [
+      'fixture-key',
+      {
+        key: key.publicKey,
+        lane: 'astronomy' as const,
+        notBefore: seedTime,
+        notAfter: Date.parse(nasa.expires),
+      },
+    ],
+  ]);
+  const wire = await sealCapture(
+    capture,
+    'fixture-key',
+    key.privateKey,
+    e.clock(),
+  );
+  const scope = { ...nasa.target, url: nasa.sourceUrl.href };
+  expect(
+    await nasa.store.receive(
+      wire.replace('fixture-key', 'other-key'),
+      keys,
+      e.clock(),
+      scope,
+    ),
+  ).toBe('invalid-signature');
+  expect(await nasa.store.receive(wire, keys, e.clock(), scope)).toBe(
+    'accepted',
+  );
+  expect(await nasa.store.receive(wire, keys, e.clock(), scope)).toBe(
+    'duplicate',
+  );
+
+  const quarantine = new ScienceQuarantine(e.db, e.clock);
+  expect(
+    await quarantine.consume(
+      capture.id,
+      { ...nasa.target, initialUrl: scope.url, profile: nasa.profile },
+      observation(e.clock()),
+      nasa.signal,
+    ),
+  ).toMatchObject({ state: 'quarantined', changed: 1, nextUrl: null });
+  const id = await e.db.prepare('SELECT id FROM r03_item').first<string>('id');
+  if (!id) throw Error('NASA_QUARANTINE_MISSING');
+  expect(
+    await e.catalog.allowSource({
+      id: nasa.target.sourceId,
+      version: nasa.fingerprint,
+      validUntil: nasa.expires,
+      classes: [nasa.profile.sourceClass],
+    }),
+  ).toBe(true);
+  expect(
+    await e.catalog.ingest(
+      id,
+      {
+        titleJa: '合成の天文ニュース',
+        summaryJa: '公開日の付いた検証用の資料です。',
+        textOrigin: 'original-editorial',
+      },
+      { revision: 0, epoch: 0 },
+    ),
+  ).toMatchObject({ state: 'saved' });
+  const body = await e.db
+    .prepare('SELECT body FROM r04_revision WHERE id=?')
+    .bind(id)
+    .first<string>('body');
+  if (!body) throw Error('NASA_DRAFT_MISSING');
+  const item = JSON.parse(body);
+  expect(item).toMatchObject({
+    publishedAt: published,
+    sources: [{ originalUrl: articleUrl }],
+    textRights: [],
+  });
+  const expected = { revision: 2, epoch: 2 };
+  expect(
+    await e.catalog.append(
+      JSON.stringify({
+        ...item,
+        revision: {
+          ...item.revision,
+          number: 2,
+          previous: 1,
+          change: 'update',
+          reasonJa: '合成資料の権利確認',
+        },
+        textRights: [
+          grant('republish', 'app'),
+          grant('link', 'source-link'),
+          grant('link', 'x'),
+          grant('republish', 'x'),
+          grant('link', 'telegram'),
+          grant('republish', 'telegram'),
+        ],
+      }),
+      emptyInput,
+      { revision: 1, epoch: 1 },
+    ),
+  ).toMatchObject({ state: 'saved' });
+  expect(
+    await e.catalog.compareEvidence(id, expected, 'fixture-reviewer', [
+      {
+        target: 'document',
+        sourceId: nasa.target.sourceId,
+        document: item.sources[0].documentVersion,
+        excerpt: '合成の原文と照合しました。',
+        interpretation: 'supports',
+      },
+    ]),
+  ).toMatchObject({ state: 'compared' });
+  expect(
+    await e.catalog.approve(
+      id,
+      expected,
+      'fixture-reviewer',
+      '合成資料の承認',
+      nasa.expires,
+    ),
+  ).not.toMatchObject({ state: 'visible' });
+  expect(
+    await e.catalog.approve(
+      id,
+      expected,
+      'fixture-editor',
+      '合成資料の承認',
+      nasa.expires,
+    ),
+  ).toMatchObject({ state: 'visible' });
+
+  const x = await approve(e, id, 'x');
+  const copyText = (await e.studio.preview(x.id))!.preview!.parts[0]!.text;
+  expect(copyText).toContain(articleUrl);
+  expect(validateLength(copyText).valid).toBe(true);
+  const telegram = await approve(e, id, 'telegram');
+  expect(await e.delivery.schedule('reader-a', telegram.id)).toBeNull();
+  expect(
+    await e.delivery.preferences(
+      'reader-a',
+      '1100',
+      pref(1, {
+        categories: Object.fromEntries(
+          contentKinds.map((kind) => [
+            kind,
+            kind === 'news' ? 'immediate' : 'off',
+          ]),
+        ),
+      }),
+      0,
+    ),
+  ).toBe(true);
+  expect(await e.delivery.schedule('reader-a', telegram.id)).not.toBeNull();
+  const copy = (await e.delivery.assemble('reader-a'))!.parts.find(
+    ({ part }) => part === 'copy',
+  );
+  if (!copy) throw Error('NASA_TELEGRAM_DRAFT_MISSING');
+  expect(await e.delivery.dispatch(copy.id, e.simulator)).toMatchObject({
+    state: 'sent',
+  });
+  expect(await e.delivery.dispatch(copy.id, e.simulator)).toMatchObject({
+    state: 'unchanged',
+  });
+  expect(e.simulator.requests).toHaveLength(1);
+  expect(e.simulator.requests[0]?.payload).toMatchObject({
+    chat_id: '1100',
+    text: expect.stringContaining(copyText),
+    reply_markup: { inline_keyboard: [[{ copy_text: { text: copyText } }]] },
+  });
+  expect(e.simulator.requests[0]?.payload).not.toHaveProperty('photo');
+
+  const early = seedTime + 9 * 3_600_000;
+  e.advance(early);
+  expect(await nasa.run(early)).toMatchObject({ state: 'blocked' });
+  expect(nasa.calls).toHaveLength(2);
+}, 35_000);
+
+it('refuses a redirect in the one-cycle NASA RSS fixture before any redirected request', async () => {
+  const e = await fixture();
+  const nasa = await nasaIntake(e, () =>
+    Response.redirect('https://www.nasa.gov/news-release/feed/?offset=1'),
+  );
+  expect(await nasa.run(seedTime)).toMatchObject({
+    state: 'failed',
+    code: 'unsafe-redirect',
+  });
+  expect(nasa.calls).toEqual([
+    `${nasa.sourceUrl.origin}/robots.txt`,
+    nasa.sourceUrl.href,
+  ]);
+  expect(
+    await e.db.prepare('SELECT COUNT(*) AS n FROM r02_outbox').first('n'),
+  ).toBe(0);
+}, 20_000);
+
+it('delivers a separately approved Japanese X draft through only one simulated Telegram copy', async () => {
+  const e = await fixture();
+  await seedOne(e.catalog, sample('fact'));
+  const x = await approve(e, 'r07-fact', 'x');
+  const rendered = (await e.studio.preview(x.id))!.preview!;
+  expect(rendered.parts).toHaveLength(1);
+  const copyText = rendered.parts[0]!.text;
+  expect(validateLength(copyText).valid).toBe(true);
+  expect(await e.delivery.preferences('reader-a', '1100', pref(), 0)).toBe(
+    true,
+  );
+  const { copy } = await queued(e);
+  expect(await e.delivery.dispatch(copy, e.simulator)).toMatchObject({
+    state: 'sent',
+  });
+  expect(await e.delivery.dispatch(copy, e.simulator)).toMatchObject({
+    state: 'unchanged',
+  });
+  expect(e.simulator.requests).toHaveLength(1);
+  expect(e.simulator.requests[0]?.payload).toMatchObject({
+    text: expect.stringContaining(copyText),
+    link_preview_options: { is_disabled: true },
+    ...(copyText.length <= 256
+      ? {
+          reply_markup: {
+            inline_keyboard: [[{ copy_text: { text: copyText } }]],
+          },
+        }
+      : {}),
+  });
+}, 35000);
+
+it('preserves a valid X draft exceeding the Telegram clipboard limit in the message body', async () => {
+  const e = await fixture();
+  const sourceUrl = 'https://example.jp/r07/' + 'a'.repeat(259);
+  await seedOne(e.catalog, sample('fact', { sourceUrl }));
+  const x = await approve(e, 'r07-fact', 'x');
+  const parts = (await e.studio.preview(x.id))!.preview!.parts;
+  expect(parts).toHaveLength(1);
+  const text = parts[0]!.text;
+  expect(text.length).toBeGreaterThan(256);
+  expect(validateLength(text).valid).toBe(true);
+  await e.delivery.preferences('reader-a', '1100', pref(), 0);
+  const { copy } = await queued(e);
+  expect(await e.delivery.dispatch(copy, e.simulator)).toMatchObject({
+    state: 'sent',
+  });
+  const payload = e.simulator.requests[0]!.payload;
+  expect(payload.text).toContain('〔本文からコピー〕\n' + text);
+  expect(payload).not.toHaveProperty('reply_markup');
+}, 35000);
+
+it('keeps the source and supported detail when the Japanese summary repeats the headline', async () => {
+  const e = await fixture();
+  const item = sample('fact');
+  item.content.summaryJa = item.content.titleJa;
+  await seedOne(e.catalog, item);
+  const x = await approve(e, item.content.id, 'x');
+  const draft = (await e.studio.preview(x.id))!.preview!;
+  expect(draft.parts).toHaveLength(1);
+  const part = draft.parts[0]!.text;
+  expect(part.split(item.content.titleJa)).toHaveLength(2);
+  expect(part).toContain(item.content.sources[0]!.originalUrl);
+  expect(part).toContain('光年は距離の単位');
+  expect(validateLength(part).valid).toBe(true);
+}, 35000);
+
+it('keeps representative, original and page links behind independent rights approval', async () => {
+  const e = await fixture();
+  await seedOne(e.catalog, sample('celestial-object'));
+  const fixturePhoto = sample('official-photo', { photo: 'attachment' });
+  const media = fixturePhoto.content.media[0]!;
+  media.representativeUrl = 'https://example.jp/r07/rep.jpg';
+  const articleUrl = fixturePhoto.content.sources[0]!.originalUrl;
+  media.sourceUrl = articleUrl;
+  expect(media.originalUrl).toBeTruthy();
+  fixturePhoto.extra.photoDetails[0]!.thumbnailRights = [
+    {
+      ...media.rights.find(
+        (right) => right.channel === 'telegram' && right.action === 'republish',
+      )!,
+    },
+    {
+      ...media.rights.find(
+        (right) => right.channel === 'telegram' && right.action === 'republish',
+      )!,
+      action: 'modify',
+    },
+  ];
+  await seedOne(e.catalog, fixturePhoto);
+  const draft = await e.studio.target(fixturePhoto.content.id, 'telegram');
+  expect(draft).toMatchObject({
+    state: 'draft',
+    text: expect.stringContaining('代表画像 ' + media.representativeUrl),
+  });
+  expect(draft).toMatchObject({
+    text: expect.stringContaining('高解像度原版 ' + media.originalUrl),
+  });
+  expect(draft).toMatchObject({
+    text: expect.stringContaining('公式記事・画像掲載元 ' + articleUrl),
+  });
+  if (!draft || !('text' in draft)) throw new Error('Missing Telegram draft');
+  expect(draft.text.split(articleUrl)).toHaveLength(2);
+  expect(draft).toMatchObject({
+    text: expect.stringContaining(media.credit ?? 'missing-credit'),
+  });
+}, 35000);
 
 for (const [index, names] of [
   contentKinds.slice(0, 6),
@@ -571,13 +1402,17 @@ it('recovers a lease before dispatch but keeps an interrupted transfer uncertain
       )
       .run();
   await set(copy, null);
-  expect(await e.delivery.recover(copy)).toMatchObject({ state: 'pending' });
+  await set(manage, expire - 1000);
+  expect(await e.delivery.recoverExpired()).toEqual(
+    expect.arrayContaining([
+      { id: copy, state: 'pending' },
+      { id: manage, state: 'uncertain' },
+    ]),
+  );
+  expect(await e.delivery.recoverExpired()).toEqual([]);
+  expect(e.simulator.requests).toHaveLength(0);
   expect(await e.delivery.dispatch(copy, e.simulator)).toMatchObject({
     state: 'sent',
-  });
-  await set(manage, expire - 1000);
-  expect(await e.delivery.recover(manage)).toMatchObject({
-    state: 'uncertain',
   });
   expect(await e.delivery.dispatch(manage, e.simulator)).toMatchObject({
     state: 'unchanged',

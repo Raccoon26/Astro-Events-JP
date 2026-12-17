@@ -2,11 +2,29 @@ import { describe, expect, it, vi } from 'vitest';
 import { cloudflareClient } from '../scripts/cloudflare-client.mjs';
 
 describe('Cloudflare control plane isolation', () => {
+  it('fails before network access on a foreign account or resource', async () => {
+    const fetcher = vi.fn();
+    expect(() => cloudflareClient('test', 'f'.repeat(32), fetcher)).toThrow(
+      'CLOUDFLARE_ACCOUNT_MISMATCH',
+    );
+    const api = cloudflareClient(
+      'test',
+      '1514f5aa90cda572796a699965567bee',
+      fetcher,
+    );
+    await expect(
+      api('GET', '/workers/scripts/other-project/schedules'),
+    ).rejects.toThrow('CLOUDFLARE_RESOURCE_OUT_OF_SCOPE');
+    await expect(
+      api('GET', '/d1/database/aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'),
+    ).rejects.toThrow('CLOUDFLARE_RESOURCE_OUT_OF_SCOPE');
+    expect(fetcher).not.toHaveBeenCalled();
+  });
   it('refuses billing, account mutations and unrelated endpoints before network access', async () => {
     const request = vi.fn();
     const api = cloudflareClient(
       'synthetic-test-credential',
-      'a'.repeat(32),
+      '1514f5aa90cda572796a699965567bee',
       request,
     );
     await expect(api('POST', '/subscriptions', {})).rejects.toThrow();
@@ -29,7 +47,7 @@ describe('Cloudflare control plane isolation', () => {
     );
     const api = cloudflareClient(
       'synthetic-test-credential',
-      'a'.repeat(32),
+      '1514f5aa90cda572796a699965567bee',
       request,
     );
     await expect(api('GET', '/workers/scripts')).rejects.toThrow(
@@ -50,7 +68,11 @@ describe('Cloudflare control plane isolation', () => {
       }),
     );
     await expect(
-      cloudflareClient('test', 'a'.repeat(32), request)('GET', '/d1/database'),
+      cloudflareClient(
+        'test',
+        '1514f5aa90cda572796a699965567bee',
+        request,
+      )('GET', '/d1/database'),
     ).rejects.toThrow('pagination');
   });
 });

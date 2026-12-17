@@ -6,6 +6,7 @@ import {
   assess,
   COSTS,
 } from '../../operations/policy';
+import type { FirstOperation } from '../../release/first-operation';
 import { type Capture, packCapture } from '../../unattended/envelope';
 import { IsolatedCollectionStore } from '../../unattended/store';
 import type { ContentKind } from '../contracts';
@@ -73,6 +74,7 @@ export class ScienceQuarantine {
   constructor(
     private readonly db: D1Database,
     private readonly clock = Date.now,
+    private readonly staging?: FirstOperation,
   ) {}
   private statement(query: string, ...args: unknown[]) {
     return this.db.prepare(query).bind(...args);
@@ -85,13 +87,14 @@ export class ScienceQuarantine {
     evidence: AccountObservation | null,
     signal: AbortSignal,
   ) {
-    await new IsolatedCollectionStore(this.db).ready();
+    await new IsolatedCollectionStore(this.db, this.staging).ready();
     const now = this.clock();
     if (signal.aborted) return { state: 'held', code: 'aborted' } as const;
     if (
       !/^[a-zA-Z0-9_-]{1,80}$/.test(id) ||
       !evidence ||
-      evidence.provenance !== 'fixture'
+      evidence.provenance !== (this.staging ? 'cloudflare' : 'fixture') ||
+      (this.staging && id !== (await this.staging.receiptId()))
     )
       return { state: 'held', code: 'metrics-unavailable' } as const;
     const inbox = await this.statement(
@@ -197,6 +200,10 @@ export class ScienceQuarantine {
     ];
     const generation = state?.generation ?? 0;
     const startedAt = this.clock();
+    const startFence = this.staging?.scienceFence(startedAt) ?? {
+      sql: '1',
+      args: [],
+    };
     if (
       signal.aborted ||
       new Date(startedAt).toISOString().slice(0, 10) !== day ||
@@ -210,7 +217,7 @@ export class ScienceQuarantine {
       AND NOT EXISTS(SELECT 1 FROM r03_page WHERE id=?)
       AND (SELECT COUNT(*) FROM r03_attempt WHERE id=?)<2
       AND NOT EXISTS(SELECT 1 FROM r03_attempt WHERE id=? AND (lease_until>? OR failure IS NOT NULL))
-      AND ${grantActive}`,
+      AND ${grantActive} AND ${startFence.sql}`,
       owner,
       id,
       target.sourceId,
@@ -227,6 +234,7 @@ export class ScienceQuarantine {
       startedAt,
       ...grantParams,
       startedAt,
+      ...startFence.args,
     ).run();
     if (claim.meta.changes !== 1)
       return { state: 'held', code: 'checkpoint-conflict' } as const;
@@ -342,13 +350,17 @@ export class ScienceQuarantine {
     )
       return { state: 'held', code: 'budget-changed' } as const;
     // Capture, cursor and candidate upserts are fenced by one transaction and the same grant.
+    const commitFence = this.staging?.scienceFence(committedAt) ?? {
+      sql: '1',
+      args: [],
+    };
     const result = await this.db.batch([
       this.statement(
         `INSERT INTO r03_page SELECT ?,?,?,?,?,? WHERE
         EXISTS(SELECT 1 FROM r03_attempt WHERE owner=? AND id=? AND lease_until>? AND failure IS NULL) AND
         COALESCE((SELECT generation FROM r03_state WHERE source_id=? AND kind=?),0)=? AND
         EXISTS(SELECT 1 FROM r02_inbox WHERE id=? AND body_hash=?) AND
-        ${grantActive}
+        ${grantActive} AND ${commitFence.sql}
         ON CONFLICT(id) DO NOTHING`,
         id,
         target.sourceId,
@@ -366,6 +378,7 @@ export class ScienceQuarantine {
         inbox.body_hash,
         ...grantParams,
         committedAt,
+        ...commitFence.args,
       ),
       ...writes,
       this.statement(

@@ -29,6 +29,9 @@ export type DateEvidence = {
 export type ObservedValue = { label: string; quantity: Quantity };
 export type UnverifiedImage = {
   url: string;
+  representativeUrl: string | null;
+  originalUrl: string | null;
+  pageUrl: string | null;
   credit: string | null;
   licenseHint: string | null;
   rights: 'unknown' | 'restricted';
@@ -54,6 +57,8 @@ export type RawItem = {
   image?:
     | {
         url?: unknown;
+        originalUrl?: unknown;
+        pageUrl?: unknown;
         credit?: unknown;
         licenseHint?: unknown;
         owner?: unknown;
@@ -273,11 +278,29 @@ export function normalizeItem(
   const detail = raw.detail ?? null;
   if (detail !== null && !validAstronomyDetail(kind, detail))
     throw new CollectionError('parse-error');
-  const url = referenceUrl(raw.image?.url, base, profile.imageHosts);
+  const representativeUrl = referenceUrl(
+    raw.image?.url,
+    base,
+    profile.imageHosts,
+  );
+  const originalImageUrl = referenceUrl(
+    raw.image?.originalUrl,
+    base,
+    profile.imageHosts,
+  );
+  const imagePageUrl = referenceUrl(
+    raw.image?.pageUrl,
+    base,
+    profile.referenceHosts,
+  );
+  const url = representativeUrl ?? originalImageUrl;
   const hint = asText(raw.image?.licenseHint, 180);
   const image = url
     ? {
         url,
+        representativeUrl,
+        originalUrl: originalImageUrl,
+        pageUrl: imagePageUrl,
         credit: asText(raw.image?.credit, 240),
         licenseHint: hint,
         owner: asText(raw.image?.owner, 240),

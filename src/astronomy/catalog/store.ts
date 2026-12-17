@@ -1,4 +1,5 @@
 import { digest } from '../../collection/text';
+import type { FirstOperation } from '../../release/first-operation';
 import { type Capture, packCapture } from '../../unattended/envelope';
 import type {
   AstronomyContent,
@@ -10,6 +11,7 @@ import { sourceClasses } from '../contracts';
 import { decodeAstronomyContent, isInstant } from '../decode';
 import {
   mediaDisclosure,
+  mediaSourceLink,
   publicationDecision,
   publicContent,
 } from '../disclosure';
@@ -82,7 +84,6 @@ type Expected = { revision: number; epoch: number };
 type Result =
   | { state: 'saved' | 'unchanged'; revision: number; epoch: number }
   | { state: 'held'; code: string };
-const fixture = 'astronomy-fixture-v1';
 const deny = (code: string) => ({ state: 'held', code }) as const;
 const maxDays = 30 * 24 * 60 * 60 * 1000;
 const policySql = `NOT EXISTS(SELECT 1 FROM r04_reference x
@@ -104,12 +105,13 @@ const select = `SELECT h.*,r.body,r.input,r.hash,r.capture,r.capture_fingerprint
 const visible = `h.state='visible' AND h.published<=? AND h.expires>? AND ${policySql}
   AND (r.capture IS NULL OR ${currentCapture})`;
 
-/** Local fixture store. Public/operational routes never instantiate it. */
+/** Private catalog store for isolated fixtures and the approved first staging operation. */
 export class AstronomyCatalog {
   constructor(
     private readonly db: D1Database,
     private readonly observe: Observation,
     private readonly clock = Date.now,
+    private readonly staging?: FirstOperation,
   ) {}
   private sql(query: string, ...args: unknown[]) {
     return this.db.prepare(query).bind(...args);
@@ -119,24 +121,35 @@ export class AstronomyCatalog {
   }
 
   private async reservation(kind: keyof typeof caps, at: number) {
+    if (this.staging && !(await this.staging.readyForScience(this.db)))
+      return 'catalog-identity';
     const day = new Date(at).toISOString().slice(0, 10);
     const count = await this.sql(
-      `SELECT i.mode,COALESCE(u.writes,0) AS writes,COALESCE(u.reads,0) AS reads,
-      COALESCE(u.protection,0) AS protection FROM r04_identity i
+      `SELECT COALESCE(u.writes,0) AS writes,COALESCE(u.reads,0) AS reads,
+      COALESCE(u.protection,0) AS protection FROM
+      ${this.staging ? '(SELECT 1)' : "(SELECT 1 FROM r04_identity WHERE mode='astronomy-fixture-v1')"}
       LEFT JOIN r04_usage u ON u.day=?`,
       day,
-    ).first<Record<keyof typeof caps, number> & { mode: string }>();
-    if (count?.mode !== fixture) return 'catalog-identity';
+    ).first<Record<keyof typeof caps, number>>();
+    if (!count) return 'catalog-identity';
     if (count[kind] >= caps[kind]) return 'catalog-quota';
-    if (!catalogAllowance(this.observe(), count, kind, at))
+    if (
+      this.staging
+        ? kind === 'reads'
+          ? count.reads >= 24
+          : count.writes + count.protection >= 8
+        : !catalogAllowance(this.observe(), count, kind, at)
+    )
       return 'catalog-budget';
+    const fence = this.staging?.scienceFence(at) ?? { sql: '1', args: [] };
     const result = await this.sql(
-      `INSERT INTO r04_usage(day,writes,reads,protection) VALUES(?,?,?,?)
+      `INSERT INTO r04_usage(day,writes,reads,protection) SELECT ?,?,?,? WHERE ${fence.sql}
       ON CONFLICT(day) DO UPDATE SET ${kind}=${kind}+1 WHERE writes=? AND reads=? AND protection=?`,
       day,
       kind === 'writes' ? 1 : 0,
       kind === 'reads' ? 1 : 0,
       kind === 'protection' ? 1 : 0,
+      ...fence.args,
       count.writes,
       count.reads,
       count.protection,
@@ -1088,6 +1101,20 @@ export class AstronomyCatalog {
       media: v.media.map((m) => ({
         id: m.id,
         original: mediaDisclosure(v, m.id, channel, policy, 'original'),
+        representative:
+          m.representativeUrl !== undefined
+            ? mediaDisclosure(
+                thumbnails,
+                m.id,
+                channel,
+                policy,
+                'representative',
+              )
+            : undefined,
+        page:
+          m.representativeUrl !== undefined
+            ? mediaSourceLink(v, m.id, channel, policy)
+            : undefined,
         thumbnail: mediaDisclosure(
           thumbnails,
           m.id,
@@ -1102,10 +1129,11 @@ export class AstronomyCatalog {
   /** A copyable receipt still needs to match the current D1 head and source fence at commit. */
   editorialFence(id: string, revision: number, epoch: number, at: number) {
     const now = new Date(at).toISOString();
+    const scope = this.staging?.scienceFence(at) ?? { sql: '1', args: [] };
     return {
       sql: `EXISTS(SELECT 1 FROM r04_head h JOIN r04_revision r ON r.id=h.id AND r.revision=h.revision
-        WHERE h.id=? AND h.revision=? AND h.epoch=? AND ${visible})`,
-      args: [id, revision, epoch, now, now, now, at],
+        WHERE h.id=? AND h.revision=? AND h.epoch=? AND ${visible}) AND ${scope.sql}`,
+      args: [id, revision, epoch, now, now, now, at, ...scope.args],
     };
   }
 

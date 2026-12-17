@@ -2,11 +2,16 @@ import { inScope, safeUrl } from '../collection/policy';
 import type { AccountObservation } from '../operations/policy';
 import { assess, COSTS } from '../operations/policy';
 import {
+  type FirstOperation,
+  firstNasaScope,
+} from '../release/first-operation';
+import {
   type Capture,
   type KeyScope,
   type Lane,
   openCapture,
   packCapture,
+  stagingScienceAudience,
 } from './envelope';
 
 const period = 3 * 60 * 60_000;
@@ -58,11 +63,19 @@ type ClaimResult =
   | { state: 'blocked'; code: string };
 
 export class IsolatedCollectionStore {
-  constructor(private readonly db: D1Database) {}
+  constructor(
+    private readonly db: D1Database,
+    private readonly staging?: FirstOperation,
+  ) {}
   private statement(query: string, ...values: unknown[]) {
     return this.db.prepare(query).bind(...values);
   }
   async ready() {
+    if (this.staging) {
+      if (!(await this.staging.readyForScience(this.db)))
+        throw Error('R02_STAGING_HELD');
+      return;
+    }
     if (
       (await this.statement(
         "SELECT mode FROM r02_identity WHERE mode='isolated-v1'",
@@ -88,6 +101,8 @@ export class IsolatedCollectionStore {
     intervalSeconds: number,
     evidence: AccountObservation | null,
   ): Promise<ClaimResult> {
+    if (this.staging)
+      return { state: 'blocked', code: 'staging-private-receiver' };
     await this.ready();
     const slot = Math.floor(now / period) * period;
     if (
@@ -301,9 +316,19 @@ export class IsolatedCollectionStore {
     exactScope?: Pick<Capture, 'lane' | 'kind' | 'sourceId' | 'url'>,
   ) {
     await this.ready();
-    const opened = await openCapture(wire, keys, now);
+    const opened = await openCapture(
+      wire,
+      keys,
+      now,
+      this.staging ? stagingScienceAudience : undefined,
+    );
     if (!opened) return 'invalid-signature' as const;
     const { capture, bodyHash } = opened;
+    if (this.staging) {
+      if (capture.id !== (await this.staging.receiptId()))
+        return 'scope-held' as const;
+      exactScope = firstNasaScope;
+    }
     if (
       exactScope &&
       (capture.lane !== exactScope.lane ||
@@ -337,10 +362,12 @@ export class IsolatedCollectionStore {
       return 'scope-held' as const;
     }
     // The insert fences approval and persists replay state in the same SQL statement.
+    const fence = this.staging?.scienceFence(now) ?? { sql: '1', args: [] };
     const written = await this.statement(
       `INSERT INTO r02_inbox
       SELECT ?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM r02_grants
         WHERE source_id=? AND lane=? AND fingerprint=? AND kind=? AND deadline>? AND revoked=0 AND origin=? AND paths=?)
+      AND ${fence.sql}
       ON CONFLICT(id) DO NOTHING`,
       capture.id,
       bodyHash,
@@ -355,6 +382,7 @@ export class IsolatedCollectionStore {
       now,
       grant.origin,
       grant.paths,
+      ...fence.args,
     ).run();
     if (written.meta.changes === 1) return 'accepted' as const;
     if (!(await this.current(capture, now))) return 'approval-held' as const;

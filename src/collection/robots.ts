@@ -19,10 +19,7 @@ function octets(value: string) {
     throw new CollectionError('robots-denied');
   }
 }
-function matches(pattern: string, path: string) {
-  const end = pattern.endsWith('$');
-  const p = octets(end ? pattern.slice(0, -1) : pattern) + (end ? '' : '*');
-  const s = octets(path);
+function matches(p: string, s: string) {
   let i = 0,
     j = 0,
     star = -1,
@@ -80,27 +77,39 @@ export function robotsPolicy(
       current.delay = Math.max(current.delay, Math.ceil(Number(value) * 1000));
     }
   }
-  const score = (g: Group) =>
-    Math.max(
-      -1,
-      ...g.agents.map((a) =>
-        a === '*' ? 0 : agent.toLowerCase().includes(a) ? a.length : -1,
-      ),
-    );
-  const best = Math.max(-1, ...groups.map(score));
-  const chosen = groups.filter((g) => score(g) === best && best >= 0);
-  const path = new URL(url).pathname + new URL(url).search;
-  const applicable = chosen
-    .flatMap((g) => g.rules)
-    .filter((r) => matches(r.pattern, path))
-    .sort(
-      (a, b) =>
-        octets(b.pattern).replace(/[*$]/g, '').length -
-          octets(a.pattern).replace(/[*$]/g, '').length ||
-        Number(b.allow) - Number(a.allow),
-    );
-  return {
-    allowed: applicable[0]?.allow ?? true,
-    crawlDelayMs: Math.max(0, ...chosen.map((g) => g.delay)),
-  };
+  const lowerAgent = agent.toLowerCase();
+  let bestAgent = -1;
+  const chosen: Group[] = [];
+  for (const group of groups) {
+    let score = -1;
+    for (const candidate of group.agents) {
+      if (candidate === '*' || lowerAgent.includes(candidate))
+        score = Math.max(score, candidate === '*' ? 0 : candidate.length);
+    }
+    if (score < 0 || score < bestAgent) continue;
+    if (score > bestAgent) {
+      chosen.length = 0;
+      bestAgent = score;
+    }
+    chosen.push(group);
+  }
+  const { pathname, search } = new URL(url);
+  const path = octets(pathname + search);
+  let allowed = true;
+  let bestLength = -1;
+  let crawlDelayMs = 0;
+  for (const group of chosen) {
+    crawlDelayMs = Math.max(crawlDelayMs, group.delay);
+    for (const { allow, pattern } of group.rules) {
+      const exact = pattern.endsWith('$');
+      const rule = octets(exact ? pattern.slice(0, -1) : pattern);
+      if (!matches(exact ? rule : rule + '*', path)) continue;
+      const length = rule.replace(/[*$]/g, '').length;
+      if (length > bestLength || (length === bestLength && allow)) {
+        allowed = allow;
+        bestLength = length;
+      }
+    }
+  }
+  return { allowed, crawlDelayMs };
 }

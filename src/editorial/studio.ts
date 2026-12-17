@@ -7,6 +7,7 @@ import {
   STRUCTURAL,
 } from '../operations/policy';
 import { extractUrls, validateLength } from '../posts/length';
+import type { FirstOperation } from '../release/first-operation';
 import {
   compose,
   draftFingerprint,
@@ -105,6 +106,7 @@ export class EditorialStudio {
     private readonly observe: () => AccountObservation | null,
     readonly clock = Date.now,
     private readonly xEditKey?: CryptoKey,
+    private readonly staging?: FirstOperation,
   ) {}
   withXEdits(key: CryptoKey) {
     return new EditorialStudio(
@@ -113,6 +115,7 @@ export class EditorialStudio {
       this.observe,
       this.clock,
       key,
+      this.staging,
     );
   }
 
@@ -128,19 +131,24 @@ export class EditorialStudio {
   }
   async budget(send = false) {
     if (
-      (await this.sql('SELECT mode FROM r07_identity').first('mode')) !==
-      ownsFixture
+      this.staging
+        ? !(await this.staging.readyForScience(this.db))
+        : (await this.sql('SELECT mode FROM r07_identity').first('mode')) !==
+          ownsFixture
     )
       return false;
     const at = this.clock(),
       day = new Date(at).toISOString().slice(0, 10);
     const account = this.observe();
-    if (account?.provenance !== 'fixture') return false;
+    if (account?.provenance !== (this.staging ? 'cloudflare' : 'fixture'))
+      return false;
     const count = (await this.sql(
       'SELECT jobs,sends FROM r07_budget WHERE day=?',
       day,
     ).first<{ jobs: number; sends: number }>()) ?? { jobs: 0, sends: 0 };
     if (count.jobs >= dailyActions || (send && count.sends >= dailySend))
+      return false;
+    if (this.staging && (count.jobs >= 23 || (send && count.sends >= 1)))
       return false;
     const previous = {
       requests:
@@ -152,6 +160,7 @@ export class EditorialStudio {
       telemetry: baseline.telemetry + count.jobs * budgetCost.telemetry,
     };
     if (
+      !this.staging &&
       !assess(
         account,
         previous,
@@ -160,11 +169,13 @@ export class EditorialStudio {
       ).allowed
     )
       return false;
+    const fence = this.staging?.scienceFence(at) ?? { sql: '1', args: [] };
     const next = await this.sql(
-      `INSERT INTO r07_budget(day,jobs,sends) VALUES(?,1,?) ON CONFLICT(day) DO UPDATE SET
+      `INSERT INTO r07_budget(day,jobs,sends) SELECT ?,1,? WHERE ${fence.sql} ON CONFLICT(day) DO UPDATE SET
       jobs=jobs+1,sends=sends+excluded.sends WHERE jobs=? AND sends=? RETURNING day`,
       day,
       Number(send),
+      ...fence.args,
       count.jobs,
       count.sends,
     ).first();
@@ -344,7 +355,42 @@ export class EditorialStudio {
       at,
     );
   }
-  async current(row: DraftRow) {
+  /** Export X copy only when that channel has its own current approval. */
+  async xCopyForTelegram(draft: DraftRow) {
+    if (
+      draft.channel !== 'telegram' ||
+      draft.purpose === 'withdrawal' ||
+      !(await this.budget())
+    )
+      return null;
+    const { results } = await this.sql(
+      `SELECT * FROM r07_draft
+      WHERE item=? AND revision=? AND epoch=? AND channel='x' AND purpose=?
+        AND state='approved' LIMIT 2`,
+      draft.item,
+      draft.revision,
+      draft.epoch,
+      draft.purpose,
+    ).all<DraftRow>();
+    if (results.length !== 1) return null;
+    const row = results[0];
+    if (!row) return null;
+    const approved = await this.current(row, false);
+    if (
+      !approved?.parts.length ||
+      approved.parts.some(({ text }) => !validateLength(text).valid)
+    )
+      return null;
+    const current = this.fence(row, this.clock());
+    return {
+      parts: approved.parts.map(({ text }) => text),
+      fence: {
+        sql: `(${current.sql}) AND EXISTS(SELECT 1 FROM r07_draft WHERE id=? AND state='approved' AND fingerprint=?)`,
+        args: [...current.args, row.id, row.fingerprint],
+      },
+    };
+  }
+  async current(row: DraftRow, allowXEdit = true) {
     const proposal =
       row.purpose === 'withdrawal'
         ? await this.withdrawal(row.item, row.channel, row.revision)
@@ -360,7 +406,7 @@ export class EditorialStudio {
     )
       return null;
     if (proposal.fingerprint === row.fingerprint) return proposal;
-    if (row.channel !== 'x' || !this.xEditKey) return null;
+    if (!allowXEdit || row.channel !== 'x' || !this.xEditKey) return null;
     const { edit, signature } = JSON.parse(row.body) as {
       edit?: XEdit;
       signature?: string;

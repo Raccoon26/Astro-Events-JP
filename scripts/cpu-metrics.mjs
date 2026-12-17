@@ -1,3 +1,5 @@
+import { assertCloudflareAccount } from './cloudflare-account.mjs';
+
 // Official sampled invocation metrics. Never substitute client elapsed time.
 export async function queryCpuMetrics({
   token,
@@ -9,6 +11,7 @@ export async function queryCpuMetrics({
   scriptVersion = null,
   fetcher = fetch,
 }) {
+  assertCloudflareAccount(accountId);
   if (
     !/^[a-f0-9]{32}$/.test(accountId) ||
     scriptName !== 'astro-events-jp-staging' ||

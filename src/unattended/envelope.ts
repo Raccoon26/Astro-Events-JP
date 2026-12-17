@@ -19,7 +19,9 @@ export type KeyScope = {
   notBefore: number;
   notAfter: number;
 };
-const audience = 'astro-r02-controlled-v1';
+const fixtureAudience = 'astro-r02-controlled-v1';
+export const stagingScienceAudience = 'astro-r02-first-staging-science-v1';
+type Audience = typeof fixtureAudience | typeof stagingScienceAudience;
 const maxLifetime = 5 * 60_000;
 const maxCaptureAge = 24 * 60 * 60_000;
 const bytes = new TextEncoder();
@@ -65,7 +67,12 @@ function unhex(input: string) {
     Number.parseInt(s, 16),
   );
 }
-function signedPart(keyId: string, at: number, bodyHash: string) {
+function signedPart(
+  audience: Audience,
+  keyId: string,
+  at: number,
+  bodyHash: string,
+) {
   return bytes.encode(
     JSON.stringify([audience, keyId, at, at + maxLifetime, bodyHash]),
   );
@@ -104,6 +111,7 @@ export async function sealCapture(
   keyId: string,
   key: CryptoKey,
   now: number,
+  audience: Audience = fixtureAudience,
 ) {
   if (
     !identifier.test(keyId) ||
@@ -117,7 +125,7 @@ export async function sealCapture(
   const signature = await crypto.subtle.sign(
     'Ed25519',
     key,
-    signedPart(keyId, now, bodyHash),
+    signedPart(audience, keyId, now, bodyHash),
   );
   return JSON.stringify({
     audience,
@@ -129,11 +137,12 @@ export async function sealCapture(
   });
 }
 
-/** This verifier accepts only the controlled-test audience. No HTTP route binds it. */
+/** The receiver selects the audience from its trusted database context. */
 export async function openCapture(
   wire: string,
   keys: ReadonlyMap<string, KeyScope>,
   now: number,
+  audience: Audience = fixtureAudience,
 ) {
   if (
     !instant(now) ||
@@ -175,7 +184,7 @@ export async function openCapture(
         'Ed25519',
         scope.key,
         unhex(e.signature),
-        signedPart(e.keyId, e.issuedAt, e.bodyHash),
+        signedPart(audience, e.keyId, e.issuedAt, e.bodyHash),
       )) ||
       (await digest(e.body)) !== e.bodyHash
     )

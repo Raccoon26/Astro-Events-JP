@@ -2,6 +2,7 @@ import { contentId } from '../astronomy/catalog/science';
 import type { ContentKind } from '../astronomy/contracts';
 import { digest } from '../collection/text';
 import { FakeNotificationWire } from '../notifications/fake';
+import { FirstArticleTelegram } from '../notifications/live-providers';
 import { NotificationProtocol } from '../notifications/protocol';
 import { DeliveryFault } from '../notifications/types';
 import { jst, labels, type Prepared } from './compose';
@@ -171,7 +172,11 @@ export class ScienceTelegram {
     ).first<number>('due');
     return result === null ? null : { ...schedule, due: result };
   }
-  private build(cadence: Group['cadence'], items: Prepared[]) {
+  private build(
+    cadence: Group['cadence'],
+    items: Prepared[],
+    xParts: string[] = [],
+  ) {
     const body = items.map((item) => item.text).join('\n\n────────\n\n');
     const title =
       cadence === 'daily'
@@ -179,7 +184,21 @@ export class ScienceTelegram {
         : cadence === 'weekly'
           ? '【天文情報・週次まとめ】\n\n'
           : '';
-    const copy = title + body;
+    const info = title + body;
+    const xCopy = xParts.length
+      ? '\n\n【X投稿用・手動】\n' +
+        xParts
+          .map((text, index) => {
+            const part =
+              xParts.length === 1 ? '' : `${index + 1}/${xParts.length}`;
+            const hint = text.length > 256 ? '本文からコピー' : '';
+            const label = [part, hint].filter(Boolean).join('｜');
+            return label ? `〔${label}〕\n${text}` : text;
+          })
+          .join('\n\n────────\n\n')
+      : '';
+    const includesX = xCopy.length > 0 && info.length + xCopy.length <= 4096;
+    const copy = includesX ? info + xCopy : info;
     const management = [
       '天文配信の確認',
       ...items.map((value) => {
@@ -198,7 +217,9 @@ export class ScienceTelegram {
                 p.type === 'attachment'
                   ? p.variant === 'thumbnail'
                     ? 'サムネイルの添付可'
-                    : '原版の添付可'
+                    : p.variant === 'representative'
+                      ? '代表画像の添付可'
+                      : '原版の添付可'
                   : '出典リンクのみ',
               )
               .join('、')
@@ -207,10 +228,47 @@ export class ScienceTelegram {
       }),
     ].join('\n\n');
     if (copy.length > 4096 || management.length > 4096) return null;
-    return { copy, management };
+    return { copy, management, includesX };
   }
-  async assemble(recipient: string) {
-    if (!contentId(recipient) || !(await this.studio.budget()))
+  private async copyBundle(
+    drafts: DraftRow[],
+    items: Prepared[],
+    cadence: Group['cadence'],
+  ) {
+    const approved =
+      drafts.length === 1 && drafts[0]
+        ? await this.studio.xCopyForTelegram(drafts[0])
+        : null;
+    const body = this.build(cadence, items, approved?.parts);
+    if (!body) return null;
+    // Telegram copy_text permits 1–256 characters. UTF-16 units are a conservative bound.
+    const keyboard = approved?.parts
+      .map((text, index) =>
+        text.length <= 256
+          ? [
+              {
+                text:
+                  approved.parts.length === 1
+                    ? 'X文面をコピー'
+                    : `X文面 ${index + 1} をコピー`,
+                copy_text: { text },
+              },
+            ]
+          : [],
+      )
+      .filter((row) => row.length);
+    return {
+      ...body,
+      keyboard: body.includesX ? keyboard : undefined,
+      xFence: body.includesX ? approved?.fence : undefined,
+    };
+  }
+  async assemble(recipient: string, onlyDraft?: string) {
+    if (
+      !contentId(recipient) ||
+      (onlyDraft !== undefined && !short(onlyDraft)) ||
+      !(await this.studio.budget())
+    )
       throw Error('ASSEMBLY_OR_BUDGET');
     const selected = this.parse(await this.target(recipient)),
       now = this.studio.clock();
@@ -219,11 +277,13 @@ export class ScienceTelegram {
     const candidates = (
       await this.sql(
         `SELECT draft,rev,cadence,period,due FROM r07_intent WHERE recipient=? AND rev=?
-      AND queue_id IS NULL AND retired IS NULL AND due<=? AND due>=? ORDER BY due,priority DESC,draft LIMIT 10`,
+      AND queue_id IS NULL AND retired IS NULL AND due<=? AND due>=?
+      ${onlyDraft === undefined ? '' : 'AND draft=?'} ORDER BY due,priority DESC,draft LIMIT 10`,
         recipient,
         selected.prefs.revision,
         now,
         now - maxAge,
+        ...(onlyDraft === undefined ? [] : [onlyDraft]),
       ).all<Intent>()
     ).results;
     const accepted: { draft: DraftRow; current: Prepared; intent: Intent }[] =
@@ -273,13 +333,15 @@ export class ScienceTelegram {
         manifest,
       ]),
     );
-    const body = this.build(
-      first.cadence,
+    const body = await this.copyBundle(
+      accepted.map((x) => x.draft),
       accepted.map((x) => x.current),
+      first.cadence,
     );
     if (!body) return null;
     const encoded = JSON.stringify(manifest);
     const guards = accepted.map(({ draft }) => this.studio.fence(draft, now));
+    if (body.xFence) guards.push(body.xFence);
     const proof = await this.condition(
       accepted.map((x) => x.current),
       selected.prefs.revision,
@@ -384,6 +446,7 @@ export class ScienceTelegram {
       manifest.some((id) => typeof id !== 'string' || !short(id))
     )
       return null;
+    const drafts: DraftRow[] = [];
     const current: Prepared[] = [],
       fences: Fence[] = [];
     for (const id of manifest as string[]) {
@@ -402,9 +465,10 @@ export class ScienceTelegram {
       )
         return null;
       current.push(value);
+      drafts.push(draft);
       fences.push(this.studio.fence(draft, this.studio.clock()));
     }
-    const body = this.build(group.cadence, current);
+    const body = await this.copyBundle(drafts, current, group.cadence);
     if (
       !body ||
       body[delivery.part] !== delivery.body ||
@@ -412,7 +476,8 @@ export class ScienceTelegram {
       (await digest(delivery.body)) !== delivery.body_hash
     )
       return null;
-    return { ...selected, group, fences };
+    if (body.xFence) fences.push(body.xFence);
+    return { ...selected, group, fences, keyboard: body.keyboard };
   }
   private delivery(id: string) {
     if (!short(id)) throw Error('DELIVERY_ID');
@@ -431,11 +496,26 @@ export class ScienceTelegram {
     return { state: 'held' as const };
   }
   async dispatch(id: string, wire: FakeNotificationWire) {
+    if (!(wire instanceof FakeNotificationWire))
+      throw Error('STUDIO_BUDGET_OR_MODE');
+    return this.dispatchThrough(id, wire);
+  }
+
+  async dispatchFirstArticle(id: string, wire: FirstArticleTelegram) {
     if (
-      !(wire instanceof FakeNotificationWire) ||
-      !(await this.studio.budget(true))
+      !(wire instanceof FirstArticleTelegram) ||
+      wire.operation.db !== this.studio.db
     )
       throw Error('STUDIO_BUDGET_OR_MODE');
+    return this.dispatchThrough(id, wire);
+  }
+
+  private async dispatchThrough(
+    id: string,
+    wire: FakeNotificationWire | FirstArticleTelegram,
+  ) {
+    const first = wire instanceof FirstArticleTelegram ? wire : null;
+    if (!(await this.studio.budget(true))) throw Error('STUDIO_BUDGET_OR_MODE');
     const row = await this.delivery(id),
       now = this.studio.clock();
     if (
@@ -451,6 +531,8 @@ export class ScienceTelegram {
     const valid = await this.payload(row);
     if (!valid) return this.held(id, 'SOURCE_OR_CONSENT_CHANGED');
     if (endOfQuiet(now, valid.prefs) > now) return { state: 'quiet' as const };
+    if (first && (row.part !== 'copy' || row.state !== 'pending'))
+      return { state: 'unchanged' as const };
     const owner = crypto.randomUUID();
     const startedGuard = (guards: Fence[]) =>
       [
@@ -473,6 +555,14 @@ export class ScienceTelegram {
       ...args(valid.fences),
     ).first();
     if (!claimed) return { state: 'unchanged' as const };
+    if (first) {
+      try {
+        if (!(await first.confirm(id, row.body_hash, valid.target.chat)))
+          return this.held(id, 'FIRST_TELEGRAM_NOT_AUTHORIZED', owner);
+      } catch {
+        return this.held(id, 'FIRST_TELEGRAM_IDENTITY_UNVERIFIED', owner);
+      }
+    }
     const reaffirmed = await this.payload(row),
       at = this.studio.clock();
     if (!reaffirmed || endOfQuiet(at, reaffirmed.prefs) > at)
@@ -498,22 +588,39 @@ export class ScienceTelegram {
       return this.held(id, 'START_GUARD_CHANGED', owner);
     let receipt: string, status: 'failed' | 'uncertain';
     try {
-      const response = await new NotificationProtocol(
-        wire,
-        this.studio.clock,
-      ).telegram(reaffirmed.target.chat, {
-        chat_id: reaffirmed.target.chat,
-        text: row.body,
-        link_preview_options: { is_disabled: true },
-      });
-      receipt = response.externalId;
+      if (wire instanceof FirstArticleTelegram) {
+        receipt = await wire.send(
+          id,
+          row.body_hash,
+          owner,
+          reaffirmed.target.chat,
+          row.body,
+          reaffirmed.keyboard,
+        );
+      } else {
+        const response = await new NotificationProtocol(
+          wire,
+          this.studio.clock,
+        ).telegram(reaffirmed.target.chat, {
+          chat_id: reaffirmed.target.chat,
+          text: row.body,
+          link_preview_options: { is_disabled: true },
+          ...(row.part === 'copy' && reaffirmed.keyboard?.length
+            ? { reply_markup: { inline_keyboard: reaffirmed.keyboard } }
+            : {}),
+        });
+        receipt = response.externalId;
+      }
     } catch (error) {
       status =
         error instanceof DeliveryFault && !error.uncertain
           ? 'failed'
           : 'uncertain';
       const raw =
-        error instanceof DeliveryFault && status === 'failed' && error.retryAt
+        !first &&
+        error instanceof DeliveryFault &&
+        status === 'failed' &&
+        error.retryAt
           ? Date.parse(error.retryAt)
           : NaN;
       await this.finish(
@@ -523,6 +630,7 @@ export class ScienceTelegram {
         null,
         Number.isFinite(raw) ? raw : null,
       );
+      if (first) await first.operation.stop();
       return { state: status };
     }
     const saved = await this.finish(id, owner, 'sent', receipt, null);
@@ -566,22 +674,41 @@ export class ScienceTelegram {
     if (!short(id) || !(await this.studio.budget()))
       throw Error('RECOVERY_OR_BUDGET');
     const now = this.studio.clock();
-    const row = await this.delivery(id);
-    if (
-      !row?.owner ||
-      row.lease === null ||
-      row.lease > now ||
-      row.state !== 'sending'
-    )
+    const row = await this.sql(
+      `SELECT id,owner,lease,started FROM r07_outbox WHERE id=? AND state='sending'`,
+      id,
+    ).first<Pick<Delivery, 'id' | 'owner' | 'lease' | 'started'>>();
+    return this.recoverLease(row, now);
+  }
+
+  async recoverExpired() {
+    if (!(await this.studio.budget())) throw Error('RECOVERY_OR_BUDGET');
+    const now = this.studio.clock();
+    const { results } = await this.sql(
+      `SELECT id,owner,lease,started FROM r07_outbox
+      WHERE state='sending' AND lease<=? ORDER BY lease,id LIMIT 2`,
+      now,
+    ).all<Pick<Delivery, 'id' | 'owner' | 'lease' | 'started'>>();
+    const recovered = [];
+    for (const row of results)
+      recovered.push({ id: row.id, ...(await this.recoverLease(row, now)) });
+    return recovered;
+  }
+
+  private async recoverLease(
+    row: Pick<Delivery, 'id' | 'owner' | 'lease' | 'started'> | null,
+    now: number,
+  ) {
+    if (!row?.owner || row.lease === null || row.lease > now)
       return { state: 'unchanged' as const };
     if (row.started !== null) {
-      const ok = await this.finish(id, row.owner, 'uncertain', null, null);
+      const ok = await this.finish(row.id, row.owner, 'uncertain', null, null);
       return { state: ok ? 'uncertain' : 'unchanged' };
     }
     const reset = await this.sql(
       `UPDATE r07_outbox SET state='pending',owner=NULL,lease=NULL,attempts=attempts-1
       WHERE id=? AND owner=? AND lease<=? AND started IS NULL AND state='sending' RETURNING id`,
-      id,
+      row.id,
       row.owner,
       now,
     ).first();
